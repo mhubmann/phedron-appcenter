@@ -1,0 +1,238 @@
+syntax = "proto3";
+
+package phedron.db.v1;
+
+service PhedronDatabaseService {
+  rpc HealthCheck (HealthCheckRequest) returns (HealthCheckResponse);
+  rpc SyncProfiles (SyncProfilesRequest) returns (SyncProfilesResponse);
+  rpc ListAreaProfiles (ListAreaProfilesRequest) returns (ListAreaProfilesResponse);
+  rpc GetAreaProfile (GetAreaProfileRequest) returns (AreaProfileMessage);
+  rpc ListBusinessProfiles (ListBusinessProfilesRequest) returns (ListBusinessProfilesResponse);
+  rpc GetBusinessProfile (GetBusinessProfileRequest) returns (BusinessProfileMessage);
+  rpc ListArticles (ListArticlesRequest) returns (ListArticlesResponse);
+  rpc ListCustomers (ListCustomersRequest) returns (ListCustomersResponse);
+  rpc PickEligibleCustomers (PickEligibleCustomersRequest) returns (ListCustomersResponse);
+  rpc CreateCustomer (CreateCustomerRequest) returns (CustomerMessage);
+  rpc CreateSimulationRun (CreateSimulationRunRequest) returns (SimulationRunMessage);
+  rpc UpdateSimulationRunProgress (UpdateSimulationRunProgressRequest) returns (UpdateSimulationRunProgressResponse);
+  rpc GetSimulationRun (GetSimulationRunRequest) returns (SimulationRunMessage);
+  rpc ListSimulationRuns (ListSimulationRunsRequest) returns (ListSimulationRunsResponse);
+}
+
+message HealthCheckRequest {}
+
+message HealthCheckResponse {
+  bool ok = 1;
+  string postgres_status = 2;
+  int32 pool_size = 3;
+}
+
+message SyncProfilesRequest {
+  bool force = 1;
+}
+
+message SyncProfilesResponse {
+  bool synced = 1;
+  int32 area_profile_count = 2;
+  int32 business_profile_count = 3;
+}
+
+message AreaProfileMessage {
+  int32 id = 1;
+  string code = 2;
+  string name = 3;
+  string locale = 4;
+  string country_code = 5;
+  string default_city = 6;
+  repeated string allowed_cities = 7;
+  repeated string postal_code_patterns = 8;
+  int32 default_order_count = 9;
+  bool has_max_orders = 10;
+  int32 max_orders = 11;
+  double existing_customer_ratio = 12;
+  string default_mode = 13;
+  int32 min_concurrency = 14;
+  int32 max_concurrency = 15;
+  int32 default_concurrency = 16;
+}
+
+message ListAreaProfilesRequest {}
+
+message ListAreaProfilesResponse {
+  repeated AreaProfileMessage profiles = 1;
+}
+
+message GetAreaProfileRequest {
+  int32 id = 1;
+}
+
+message BusinessProfileMessage {
+  int32 id = 1;
+  string code = 2;
+  string name = 3;
+  string description = 4;
+  repeated string article_categories = 5;
+  int32 average_order_lines = 6;
+  double outlier_exceed_percentage = 7;
+}
+
+message ListBusinessProfilesRequest {}
+
+message ListBusinessProfilesResponse {
+  repeated BusinessProfileMessage profiles = 1;
+}
+
+message GetBusinessProfileRequest {
+  bool has_id = 1;
+  int32 id = 2;
+  string code = 3;
+}
+
+message ArticleMessage {
+  int32 id = 1;
+  string sku = 2;
+  string name = 3;
+  string category = 4;
+  double price = 5;
+  string uom = 6;
+  string pack_unit_no = 7;
+  bool active = 8;
+}
+
+message ListArticlesRequest {
+  bool active_only = 1;
+  repeated string categories = 2;
+}
+
+message ListArticlesResponse {
+  repeated ArticleMessage articles = 1;
+}
+
+message CustomerMessage {
+  int64 id = 1;
+  string external_customer_no = 2;
+  string first_name = 3;
+  string last_name = 4;
+  string email = 5;
+  string phone = 6;
+  string street = 7;
+  string house_number = 8;
+  string postal_code = 9;
+  string city = 10;
+  string country_code = 11;
+  int32 area_profile_id = 12;
+  string created_at = 13;
+}
+
+message ListCustomersRequest {
+  bool has_area_profile_id = 1;
+  int32 area_profile_id = 2;
+  int32 limit = 3;
+}
+
+message PickEligibleCustomersRequest {
+  int32 area_profile_id = 1;
+  string country_code = 2;
+  repeated string allowed_cities = 3;
+  int32 limit = 4;
+}
+
+message ListCustomersResponse {
+  repeated CustomerMessage customers = 1;
+}
+
+message CreateCustomerRequest {
+  string external_customer_no = 1;
+  string first_name = 2;
+  string last_name = 3;
+  string email = 4;
+  string phone = 5;
+  string street = 6;
+  string house_number = 7;
+  string postal_code = 8;
+  string city = 9;
+  string country_code = 10;
+  int32 area_profile_id = 11;
+}
+
+message SimulationEventMessage {
+  string timestamp = 1;
+  int32 shopper_id = 2;
+  string customer_no = 3;
+  bool has_reservation_no = 4;
+  string reservation_no = 5;
+  string action = 6;
+  string reason = 7;
+  string detail = 8;
+}
+
+message SimulationRunMessage {
+  string id = 1;
+  int32 area_profile_id = 2;
+  string area_profile_name = 3;
+  bool has_business_profile_id = 4;
+  int32 business_profile_id = 5;
+  string business_profile_name = 6;
+  string mode = 7;
+  int32 concurrency = 8;
+  double existing_customer_ratio = 9;
+  int32 target_orders = 10;
+  int32 average_order_lines = 11;
+  double outlier_exceed_percentage = 12;
+  int32 completed_orders = 13;
+  int32 failed_orders = 14;
+  int32 aborted_orders = 15;
+  int32 new_customers_created = 16;
+  int32 existing_customers_reused = 17;
+  int32 timeslot_adjustments = 18;
+  string triggered_by = 19;
+  string status = 20;
+  repeated SimulationEventMessage event_log = 21;
+  string started_at = 22;
+  bool has_finished_at = 23;
+  string finished_at = 24;
+}
+
+message CreateSimulationRunRequest {
+  int32 area_profile_id = 1;
+  bool has_business_profile_id = 2;
+  int32 business_profile_id = 3;
+  string mode = 4;
+  int32 concurrency = 5;
+  double existing_customer_ratio = 6;
+  int32 target_orders = 7;
+  int32 average_order_lines = 8;
+  double outlier_exceed_percentage = 9;
+  string triggered_by = 10;
+  string status = 11;
+}
+
+message UpdateSimulationRunProgressRequest {
+  string id = 1;
+  int32 completed_orders = 2;
+  int32 failed_orders = 3;
+  int32 aborted_orders = 4;
+  int32 new_customers_created = 5;
+  int32 existing_customers_reused = 6;
+  int32 timeslot_adjustments = 7;
+  string status = 8;
+  repeated SimulationEventMessage event_log = 9;
+  bool has_finished_at = 10;
+  string finished_at = 11;
+}
+
+message UpdateSimulationRunProgressResponse {
+  bool updated = 1;
+}
+
+message GetSimulationRunRequest {
+  string id = 1;
+}
+
+message ListSimulationRunsRequest {
+  int32 limit = 1;
+}
+
+message ListSimulationRunsResponse {
+  repeated SimulationRunMessage runs = 1;
+}

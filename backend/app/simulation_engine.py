@@ -1,0 +1,707 @@
+import asyncio
+import copy
+import random
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from typing import Any
+from uuid import UUID
+from .config import Settings
+from .customer_service import select_or_create_customer
+from .grpc_db_client import DBGrpcClient
+from .models import AreaProfileData, ArticleData, BusinessProfileData, CustomerData
+from .oms_client import OMSClient, OMSClientError
+from .profile_config import sample_order_line_count
+from .schemas import OMSCustomerOrderPlanningResponse, OMSTimeSlotCapacity
+
+
+@dataclass
+class LiveRunState:
+    run_id: UUID
+    area_profile_id: int
+    area_profile_name: str
+    business_profile_id: int | None
+    business_profile_name: str | None
+    mode: str
+    concurrency: int
+    existing_customer_ratio: float
+    target_orders: int
+    average_order_lines: int
+    outlier_exceed_percentage: float
+    triggered_by: str
+    started_at: datetime
+    status: str = "running"
+    completed_orders: int = 0
+    failed_orders: int = 0
+    aborted_orders: int = 0
+    new_customers_created: int = 0
+    existing_customers_reused: int = 0
+    timeslot_adjustments: int = 0
+    finished_at: datetime | None = None
+    event_log: list[dict[str, Any]] = field(default_factory=list)
+    cancelled: bool = False
+
+    def append_event(
+        self,
+        *,
+        shopper_id: int,
+        customer_no: str,
+        reservation_no: str | None,
+        action: str,
+        reason: str,
+        detail: str,
+    ) -> None:
+        self.event_log.append(
+            {
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+                "shopper_id": shopper_id,
+                "customer_no": customer_no,
+                "reservation_no": reservation_no,
+                "action": action,
+                "reason": reason,
+                "detail": detail,
+            }
+        )
+        if len(self.event_log) > 250:
+            self.event_log = self.event_log[-250:]
+
+
+def _contact_payload(customer: CustomerData) -> dict[str, Any]:
+    return {
+        "contactNo": customer.external_customer_no,
+        "firstName": customer.first_name,
+        "lastName": customer.last_name,
+        "country": customer.country_code,
+        "postalCode": customer.postal_code,
+        "houseNumber": customer.house_number,
+        "placeName": customer.city,
+        "street": customer.street,
+        "emailAddress": customer.email,
+        "phoneNumber": customer.phone,
+    }
+
+
+def _build_order_line(client_no: str, line_index: int, article: ArticleData, qty: int) -> dict[str, Any]:
+    return {
+        "customerOrderLineNo": str(line_index),
+        "article": {
+            "clientNo": client_no,
+            "articleNo": article.sku,
+            "description": article.name,
+            "packUnitNo": article.pack_unit_no,
+        },
+        "quantity": {
+            "quantity": float(qty),
+            "uom": article.uom,
+        },
+        "customerOrderLineOptions": {},
+    }
+
+
+def _eligible_timeslots(slots: list[OMSTimeSlotCapacity]) -> list[OMSTimeSlotCapacity]:
+    eligible = [slot for slot in slots if slot.available]
+    return sorted(eligible, key=lambda s: s.timeSlotFrom)
+
+
+def _to_selected_timeslot(slot: OMSTimeSlotCapacity) -> dict[str, Any]:
+    return {
+        "regionTimeSlotNo": slot.regionTimeSlotNo,
+        "timeSlotFrom": slot.timeSlotFrom,
+        "timeSlotTo": slot.timeSlotTo,
+    }
+
+
+def _choose_basket_articles(articles: list[ArticleData], line_count: int) -> list[ArticleData]:
+    target = max(1, int(line_count))
+    if target <= len(articles):
+        return random.sample(articles, target)
+    distinct_first = random.sample(articles, len(articles))
+    overflow = random.choices(articles, k=target - len(articles))
+    combined = distinct_first + overflow
+    random.shuffle(combined)
+    return combined
+
+
+class SimulationManager:
+    def __init__(
+        self,
+        settings: Settings,
+        oms_client: OMSClient,
+        db_client: DBGrpcClient,
+    ) -> None:
+        self._settings = settings
+        self._oms_client = oms_client
+        self._db_client = db_client
+        self._runs: dict[UUID, LiveRunState] = {}
+        self._tasks: dict[UUID, asyncio.Task[None]] = {}
+        self._state_lock = asyncio.Lock()
+        self._scheduler_task: asyncio.Task[None] | None = None
+
+    async def start_simulation(
+        self,
+        *,
+        area_profile_id: int,
+        business_profile_id: int | None = None,
+        target_orders: int,
+        existing_customer_ratio: float,
+        concurrency: int,
+        mode: str,
+        triggered_by: str = "manual",
+    ) -> LiveRunState:
+        await self._db_client.sync_profiles()
+
+        profile = await self._db_client.get_area_profile(area_profile_id)
+        if profile is None:
+            raise ValueError(f"Region profile {area_profile_id} not found")
+
+        if target_orders < 1:
+            raise ValueError("target_orders must be at least 1")
+        if profile.max_orders is not None and target_orders > profile.max_orders:
+            raise ValueError(
+                f"target_orders ({target_orders}) exceeds region profile {profile.name} limit of {profile.max_orders}"
+            )
+
+        if not (profile.min_concurrency <= concurrency <= profile.max_concurrency):
+            raise ValueError(
+                f"concurrency ({concurrency}) must be between {profile.min_concurrency} and {profile.max_concurrency} for region profile {profile.name}"
+            )
+
+        if business_profile_id is not None:
+            business_profile = await self._db_client.get_business_profile(profile_id=business_profile_id)
+        else:
+            business_profile = await self._db_client.get_business_profile(
+                code=self._settings.SCHEDULER_BUSINESS_PROFILE_CODE
+            )
+            if business_profile is None:
+                business_profile = await self._db_client.get_business_profile()
+
+        if business_profile is None:
+            raise ValueError("Business profile not found")
+
+        categories = list(business_profile.article_categories or [])
+        articles = await self._db_client.list_articles(active_only=True, categories=categories)
+        if not articles:
+            raise ValueError(
+                f"No active articles match business profile {business_profile.name} categories ({categories})"
+            )
+
+        avg_lines = max(1, int(business_profile.average_order_lines))
+        outlier_pct = float(business_profile.outlier_exceed_percentage)
+
+        run = await self._db_client.create_simulation_run(
+            area_profile_id=profile.id,
+            business_profile_id=business_profile.id,
+            mode=mode,
+            concurrency=concurrency,
+            existing_customer_ratio=existing_customer_ratio,
+            target_orders=target_orders,
+            average_order_lines=avg_lines,
+            outlier_exceed_percentage=outlier_pct,
+            triggered_by=triggered_by,
+            status="running",
+        )
+
+        live_state = LiveRunState(
+            run_id=run.id,
+            area_profile_id=profile.id,
+            area_profile_name=profile.name,
+            business_profile_id=business_profile.id,
+            business_profile_name=business_profile.name,
+            mode=mode,
+            concurrency=concurrency,
+            existing_customer_ratio=existing_customer_ratio,
+            target_orders=target_orders,
+            average_order_lines=avg_lines,
+            outlier_exceed_percentage=outlier_pct,
+            triggered_by=triggered_by,
+            started_at=run.started_at or datetime.now(timezone.utc),
+        )
+        self._runs[run.id] = live_state
+
+        task = asyncio.create_task(
+            self._execute_run(live_state, profile, business_profile, articles)
+        )
+        self._tasks[run.id] = task
+        return live_state
+
+    def get_live_state(self, run_id: UUID) -> LiveRunState | None:
+        return self._runs.get(run_id)
+
+    async def cancel_simulation(self, run_id: UUID) -> bool:
+        state = self._runs.get(run_id)
+        if state is None:
+            return False
+        state.cancelled = True
+        task = self._tasks.get(run_id)
+        if task and not task.done():
+            task.cancel()
+        return True
+
+    async def _think_delay(self, mode: str) -> None:
+        if mode == "normal":
+            await asyncio.sleep(random.uniform(2.0, 12.0))
+
+    async def _persist_progress(self, state: LiveRunState) -> None:
+        await self._db_client.update_simulation_run_progress(
+            run_id=state.run_id,
+            completed_orders=state.completed_orders,
+            failed_orders=state.failed_orders,
+            aborted_orders=state.aborted_orders,
+            new_customers_created=state.new_customers_created,
+            existing_customers_reused=state.existing_customers_reused,
+            timeslot_adjustments=state.timeslot_adjustments,
+            status=state.status,
+            event_log=state.event_log[-100:],
+            finished_at=state.finished_at,
+        )
+
+    async def _execute_run(
+        self,
+        state: LiveRunState,
+        profile: AreaProfileData,
+        business_profile: BusinessProfileData,
+        articles: list[ArticleData],
+    ) -> None:
+        semaphore = asyncio.Semaphore(state.concurrency)
+
+        async def bounded_shopper(shopper_idx: int) -> None:
+            async with semaphore:
+                if state.cancelled:
+                    return
+                await self._run_virtual_shopper(
+                    shopper_idx, state, profile, business_profile, articles
+                )
+
+        try:
+            shoppers = [bounded_shopper(idx + 1) for idx in range(state.target_orders)]
+            await asyncio.gather(*shoppers)
+            state.status = "cancelled" if state.cancelled else "completed"
+        except asyncio.CancelledError:
+            state.status = "cancelled"
+        except Exception as exc:
+            state.status = "failed"
+            state.append_event(
+                shopper_id=0,
+                customer_no="-",
+                reservation_no=None,
+                action="RUN_ERROR",
+                reason="INTERNAL_ERROR",
+                detail=str(exc),
+            )
+        finally:
+            state.finished_at = datetime.now(timezone.utc)
+            await self._persist_progress(state)
+
+    async def _abort_reservation(
+        self,
+        *,
+        state: LiveRunState,
+        shopper_id: int,
+        customer_no: str,
+        reservation_no: str,
+        detail: str,
+    ) -> None:
+        try:
+            abort_resp = await self._oms_client.reservation_abort(reservation_no=reservation_no)
+            reason = abort_resp.reason
+        except Exception as exc:
+            reason = f"ABORT_ERROR: {exc}"
+
+        async with self._state_lock:
+            state.aborted_orders += 1
+            state.append_event(
+                shopper_id=shopper_id,
+                customer_no=customer_no,
+                reservation_no=reservation_no,
+                action="RESERVATION_ABORT",
+                reason=reason,
+                detail=detail,
+            )
+
+    async def _run_virtual_shopper(
+        self,
+        shopper_id: int,
+        state: LiveRunState,
+        profile: AreaProfileData,
+        business_profile: BusinessProfileData,
+        articles: list[ArticleData],
+    ) -> None:
+        customer, reused = await select_or_create_customer(
+            self._db_client, profile, state.existing_customer_ratio
+        )
+
+        async with self._state_lock:
+            if reused:
+                state.existing_customers_reused += 1
+            else:
+                state.new_customers_created += 1
+
+        contact = _contact_payload(customer)
+        customer_no = customer.external_customer_no
+
+        basket_size = sample_order_line_count(
+            business_profile.average_order_lines,
+            float(business_profile.outlier_exceed_percentage),
+        )
+        chosen_articles = _choose_basket_articles(articles, basket_size)
+        planned_lines = [
+            _build_order_line(
+                self._settings.OMS_CLIENT_NO,
+                idx + 1,
+                art,
+                random.randint(1, 4),
+            )
+            for idx, art in enumerate(chosen_articles)
+        ]
+
+        current_lines: list[dict[str, Any]] = [planned_lines[0]]
+        selected_timeslot: dict[str, Any] | None = None
+        reservation_no: str | None = None
+
+        try:
+            # 1st Call: Without selectedTimeSlot and without reservationNo (OMS REST/JSON)
+            resp: OMSCustomerOrderPlanningResponse = await self._oms_client.customer_order_planning(
+                customer_no=customer_no,
+                recipient_contact=contact,
+                order_lines=current_lines,
+                selected_timeslot=None,
+                reservation_no=None,
+            )
+
+            if resp.reason == "OK" and resp.reservationNo:
+                reservation_no = resp.reservationNo
+            elif resp.reason == "ALTERNATIVE_TIMESLOTS":
+                eligible = _eligible_timeslots(resp.alternativeTimeSlots)
+                if not eligible:
+                    async with self._state_lock:
+                        state.aborted_orders += 1
+                        state.append_event(
+                            shopper_id=shopper_id,
+                            customer_no=customer_no,
+                            reservation_no=None,
+                            action="ABANDON_NO_TIMESLOT",
+                            reason=resp.reason,
+                            detail="Initial discovery returned no eligible delivery timeslots.",
+                        )
+                    await self._persist_progress(state)
+                    return
+
+                earliest = eligible[0]
+                selected_timeslot = _to_selected_timeslot(earliest)
+
+                await self._think_delay(state.mode)
+
+                # 2nd Call: With earliest eligible selectedTimeSlot, still no reservationNo
+                resp = await self._oms_client.customer_order_planning(
+                    customer_no=customer_no,
+                    recipient_contact=contact,
+                    order_lines=current_lines,
+                    selected_timeslot=selected_timeslot,
+                    reservation_no=None,
+                )
+
+                attempts = 0
+                while resp.reason == "ALTERNATIVE_TIMESLOTS" and attempts < 2:
+                    attempts += 1
+                    retry_eligible = _eligible_timeslots(resp.alternativeTimeSlots)
+                    if not retry_eligible:
+                        break
+                    selected_timeslot = _to_selected_timeslot(retry_eligible[0])
+                    resp = await self._oms_client.customer_order_planning(
+                        customer_no=customer_no,
+                        recipient_contact=contact,
+                        order_lines=current_lines,
+                        selected_timeslot=selected_timeslot,
+                        reservation_no=None,
+                    )
+
+                if resp.reason != "OK" or not resp.reservationNo:
+                    async with self._state_lock:
+                        state.aborted_orders += 1
+                        state.append_event(
+                            shopper_id=shopper_id,
+                            customer_no=customer_no,
+                            reservation_no=resp.reservationNo,
+                            action="ABANDON_LOCK_FAILED",
+                            reason=resp.reason,
+                            detail=resp.errorInformation or "Could not acquire initial reservation.",
+                        )
+                    await self._persist_progress(state)
+                    return
+
+                reservation_no = resp.reservationNo
+                async with self._state_lock:
+                    state.append_event(
+                        shopper_id=shopper_id,
+                        customer_no=customer_no,
+                        reservation_no=reservation_no,
+                        action="RESERVATION_ACQUIRED",
+                        reason=resp.reason,
+                        detail=(
+                            f"Locked slot {selected_timeslot['regionTimeSlotNo']} "
+                            f"({customer.city} {customer.postal_code} · target {len(planned_lines)} {business_profile.name} lines)."
+                        ),
+                    )
+            else:
+                async with self._state_lock:
+                    state.failed_orders += 1
+                    state.append_event(
+                        shopper_id=shopper_id,
+                        customer_no=customer_no,
+                        reservation_no=None,
+                        action="PLANNING_REJECTED",
+                        reason=resp.reason,
+                        detail=resp.errorInformation or "Initial planning failed.",
+                    )
+                await self._persist_progress(state)
+                return
+
+            # Ongoing Shopping Loop (lines 2..N) — reservationNo must be included in every call
+            for next_line in planned_lines[1:]:
+                if state.cancelled:
+                    await self._abort_reservation(
+                        state=state,
+                        shopper_id=shopper_id,
+                        customer_no=customer_no,
+                        reservation_no=reservation_no,
+                        detail="Simulation cancelled by operator.",
+                    )
+                    await self._persist_progress(state)
+                    return
+
+                await self._think_delay(state.mode)
+
+                previous_lines = copy.deepcopy(current_lines)
+                current_lines.append(next_line)
+
+                resp = await self._oms_client.customer_order_planning(
+                    customer_no=customer_no,
+                    recipient_contact=contact,
+                    order_lines=current_lines,
+                    selected_timeslot=selected_timeslot,
+                    reservation_no=reservation_no,
+                )
+
+                if resp.reservationNo:
+                    reservation_no = resp.reservationNo
+
+                if resp.reason == "ALTERNATIVE_TIMESLOTS":
+                    async with self._state_lock:
+                        state.timeslot_adjustments += 1
+
+                    alt_eligible = _eligible_timeslots(resp.alternativeTimeSlots)
+                    choices: list[str] = ["abort"]
+                    if len(current_lines) > 1:
+                        choices.append("undo")
+                    if alt_eligible:
+                        choices.append("switch")
+
+                    decision = random.choice(choices)
+
+                    if decision == "undo":
+                        current_lines = previous_lines
+                        undo_resp = await self._oms_client.customer_order_planning(
+                            customer_no=customer_no,
+                            recipient_contact=contact,
+                            order_lines=current_lines,
+                            selected_timeslot=selected_timeslot,
+                            reservation_no=reservation_no,
+                        )
+                        async with self._state_lock:
+                            state.append_event(
+                                shopper_id=shopper_id,
+                                customer_no=customer_no,
+                                reservation_no=reservation_no,
+                                action="TIMESLOT_UNDO_LINE",
+                                reason=undo_resp.reason,
+                                detail=f"Reverted line addition to keep slot {selected_timeslot['regionTimeSlotNo'] if selected_timeslot else '-'}.",
+                            )
+                        if undo_resp.reason != "OK":
+                            await self._abort_reservation(
+                                state=state,
+                                shopper_id=shopper_id,
+                                customer_no=customer_no,
+                                reservation_no=reservation_no,
+                                detail=f"Undo recovery returned {undo_resp.reason}; aborting reservation.",
+                            )
+                            await self._persist_progress(state)
+                            return
+
+                    elif decision == "switch":
+                        chosen_alt = alt_eligible[0]
+                        selected_timeslot = _to_selected_timeslot(chosen_alt)
+                        switch_resp = await self._oms_client.customer_order_planning(
+                            customer_no=customer_no,
+                            recipient_contact=contact,
+                            order_lines=current_lines,
+                            selected_timeslot=selected_timeslot,
+                            reservation_no=reservation_no,
+                        )
+                        async with self._state_lock:
+                            state.append_event(
+                                shopper_id=shopper_id,
+                                customer_no=customer_no,
+                                reservation_no=reservation_no,
+                                action="TIMESLOT_SWITCHED",
+                                reason=switch_resp.reason,
+                                detail=f"Switched to alternative slot {chosen_alt.regionTimeSlotNo}.",
+                            )
+                        if switch_resp.reason != "OK":
+                            await self._abort_reservation(
+                                state=state,
+                                shopper_id=shopper_id,
+                                customer_no=customer_no,
+                                reservation_no=reservation_no,
+                                detail=f"Alternative timeslot switch returned {switch_resp.reason}; aborting reservation.",
+                            )
+                            await self._persist_progress(state)
+                            return
+
+                    else:
+                        await self._abort_reservation(
+                            state=state,
+                            shopper_id=shopper_id,
+                            customer_no=customer_no,
+                            reservation_no=reservation_no,
+                            detail="Shopper chose to abandon basket after ALTERNATIVE_TIMESLOTS conflict.",
+                        )
+                        await self._persist_progress(state)
+                        return
+
+                elif resp.reason != "OK":
+                    await self._abort_reservation(
+                        state=state,
+                        shopper_id=shopper_id,
+                        customer_no=customer_no,
+                        reservation_no=reservation_no,
+                        detail=f"Planning error {resp.reason}: {resp.errorInformation or 'aborting'}",
+                    )
+                    await self._persist_progress(state)
+                    return
+
+            # Checkout: CustomerOrderPlanningConfirm (OMS REST/JSON)
+            await self._think_delay(state.mode)
+            confirm_resp = await self._oms_client.customer_order_planning_confirm(
+                reservation_no=reservation_no,
+                customer_no=customer_no,
+            )
+
+            if confirm_resp.reason == "OK":
+                async with self._state_lock:
+                    state.completed_orders += 1
+                    state.append_event(
+                        shopper_id=shopper_id,
+                        customer_no=customer_no,
+                        reservation_no=reservation_no,
+                        action="ORDER_CONFIRMED",
+                        reason=confirm_resp.reason,
+                        detail=f"Confirmed order {confirm_resp.customerOrderNo or reservation_no} ({len(current_lines)} {business_profile.name} lines).",
+                    )
+            else:
+                async with self._state_lock:
+                    state.failed_orders += 1
+                    state.append_event(
+                        shopper_id=shopper_id,
+                        customer_no=customer_no,
+                        reservation_no=reservation_no,
+                        action="CONFIRM_FAILED",
+                        reason=confirm_resp.reason,
+                        detail=confirm_resp.errorInformation or "Checkout confirmation rejected.",
+                    )
+
+        except OMSClientError as exc:
+            if exc.disposition == "abort":
+                if reservation_no:
+                    await self._abort_reservation(
+                        state=state,
+                        shopper_id=shopper_id,
+                        customer_no=customer_no,
+                        reservation_no=reservation_no,
+                        detail=f"HTTP 400 abort intervention: {exc.message[:180]}",
+                    )
+                else:
+                    async with self._state_lock:
+                        state.aborted_orders += 1
+                        state.append_event(
+                            shopper_id=shopper_id,
+                            customer_no=customer_no,
+                            reservation_no=None,
+                            action="ABORT_INTERVENTION",
+                            reason="HTTP_400",
+                            detail=exc.message[:180],
+                        )
+            else:
+                if reservation_no:
+                    try:
+                        await self._oms_client.reservation_abort(reservation_no=reservation_no)
+                    except Exception:
+                        pass
+                async with self._state_lock:
+                    state.failed_orders += 1
+                    state.append_event(
+                        shopper_id=shopper_id,
+                        customer_no=customer_no,
+                        reservation_no=reservation_no,
+                        action="OMS_HTTP_ABANDONED",
+                        reason=f"HTTP_{exc.status_code}",
+                        detail=exc.message[:180],
+                    )
+        except Exception as exc:
+            async with self._state_lock:
+                state.failed_orders += 1
+                state.append_event(
+                    shopper_id=shopper_id,
+                    customer_no=customer_no,
+                    reservation_no=reservation_no,
+                    action="SHOPPER_EXCEPTION",
+                    reason="UNEXPECTED_ERROR",
+                    detail=str(exc)[:180],
+                )
+
+        await self._persist_progress(state)
+
+    def start_scheduler(self) -> None:
+        if not self._settings.SCHEDULER_ENABLED or self._scheduler_task is not None:
+            return
+        self._scheduler_task = asyncio.create_task(self._scheduler_loop())
+
+    async def stop_scheduler(self) -> None:
+        if self._scheduler_task:
+            self._scheduler_task.cancel()
+            try:
+                await self._scheduler_task
+            except asyncio.CancelledError:
+                pass
+            self._scheduler_task = None
+
+    async def _scheduler_loop(self) -> None:
+        while True:
+            await asyncio.sleep(self._settings.SCHEDULER_INTERVAL_SECONDS)
+            try:
+                await self._db_client.sync_profiles()
+                profile = await self._db_client.get_area_profile(self._settings.SCHEDULER_AREA_PROFILE_ID)
+                if profile is None:
+                    continue
+                business_profile = await self._db_client.get_business_profile(
+                    code=self._settings.SCHEDULER_BUSINESS_PROFILE_CODE
+                )
+                clamped_concurrency = min(
+                    profile.max_concurrency,
+                    max(profile.min_concurrency, self._settings.SCHEDULER_CONCURRENCY),
+                )
+                target_orders = profile.default_order_count
+                if profile.max_orders is not None:
+                    target_orders = min(target_orders, profile.max_orders)
+
+                await self.start_simulation(
+                    area_profile_id=profile.id,
+                    business_profile_id=business_profile.id if business_profile else None,
+                    target_orders=target_orders,
+                    existing_customer_ratio=float(profile.existing_customer_ratio),
+                    concurrency=clamped_concurrency,
+                    mode=profile.default_mode,
+                    triggered_by="scheduler",
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                continue

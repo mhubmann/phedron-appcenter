@@ -1,0 +1,159 @@
+services:
+  postgres:
+    image: docker.io/library/postgres:16-alpine
+    container_name: oms-sim-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-oms_sim}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change_me_strong_password}
+      POSTGRES_DB: ${POSTGRES_DB:-order_simulator}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data:Z
+      - ./db/init.sql:/docker-entrypoint-initdb.d/init.sql:Z
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-oms_sim} -d ${POSTGRES_DB:-order_simulator}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+      - oms_sim_net
+
+  db-grpc:
+    image: ghcr.io/${GITHUB_OWNER}/${GITHUB_REPO}-db-grpc:latest
+    build:
+      context: ./db-grpc
+      dockerfile: Dockerfile
+    container_name: oms-sim-db-grpc
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    volumes:
+      - ${HOST_CERTS_DIR:-./certs}:/etc/phedron/certs:ro,Z
+      - ${HOST_PROFILES_DIR:-./backend/config}:/etc/phedron/config:ro,Z
+    environment:
+      APP_ENV: ${APP_ENV:-production}
+      POSTGRES_DSN: ${POSTGRES_DSN}
+      POSTGRES_POOL_MIN_SIZE: ${POSTGRES_POOL_MIN_SIZE:-5}
+      POSTGRES_POOL_MAX_SIZE: ${POSTGRES_POOL_MAX_SIZE:-30}
+      DB_GRPC_HOST: 0.0.0.0
+      DB_GRPC_PORT: ${DB_GRPC_PORT:-50051}
+      DB_GRPC_TLS_ENABLED: ${DB_GRPC_TLS_ENABLED:-false}
+      DB_GRPC_TLS_CERT_FILE: ${TLS_CERT_FILE:-/etc/phedron/certs/tls.crt}
+      DB_GRPC_TLS_KEY_FILE: ${TLS_KEY_FILE:-/etc/phedron/certs/tls.key}
+      DB_GRPC_TLS_CA_FILE: ${DB_GRPC_TLS_CA_FILE:-}
+      REGION_PROFILES_FILE: ${REGION_PROFILES_FILE:-/etc/phedron/config/region-profiles.json}
+      BUSINESS_PROFILES_FILE: ${BUSINESS_PROFILES_FILE:-/etc/phedron/config/business-profiles.json}
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import os, grpc; from pathlib import Path; from grpc_health.v1 import health_pb2, health_pb2_grpc; target = f\"127.0.0.1:{os.getenv('DB_GRPC_PORT', '50051')}\"; ch = grpc.secure_channel(target, grpc.ssl_channel_credentials(root_certificates=Path(os.getenv('DB_GRPC_TLS_CA_FILE') or os.getenv('TLS_CERT_FILE', '/etc/phedron/certs/tls.crt')).read_bytes())) if os.getenv('DB_GRPC_TLS_ENABLED', 'false').lower() == 'true' else grpc.insecure_channel(target); resp = health_pb2_grpc.HealthStub(ch).Check(health_pb2.HealthCheckRequest(), timeout=3); assert resp.status == health_pb2.HealthCheckResponse.SERVING",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - oms_sim_net
+
+  backend:
+    image: ghcr.io/${GITHUB_OWNER}/${GITHUB_REPO}-backend:latest
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: oms-sim-backend
+    restart: unless-stopped
+    depends_on:
+      db-grpc:
+        condition: service_healthy
+    volumes:
+      - ${HOST_CERTS_DIR:-./certs}:/etc/phedron/certs:ro,Z
+      - ${HOST_PROFILES_DIR:-./backend/config}:/etc/phedron/config:ro,Z
+    environment:
+      APP_ENV: ${APP_ENV:-production}
+      TLS_ENABLED: ${TLS_ENABLED:-true}
+      TLS_CERT_FILE: ${TLS_CERT_FILE:-/etc/phedron/certs/tls.crt}
+      TLS_KEY_FILE: ${TLS_KEY_FILE:-/etc/phedron/certs/tls.key}
+      TLS_CA_FILE: ${TLS_CA_FILE:-}
+      TLS_EXTRA_CA_BUNDLE: ${TLS_EXTRA_CA_BUNDLE:-}
+      TLS_ALLOW_TLS12: ${TLS_ALLOW_TLS12:-false}
+      TLS_SKIP_ISSUER_VALIDATION: ${TLS_SKIP_ISSUER_VALIDATION:-false}
+      TLS_RELOAD_INTERVAL_SECONDS: ${TLS_RELOAD_INTERVAL_SECONDS:-5.0}
+      BACKEND_HOST: 0.0.0.0
+      BACKEND_PORT: 8443
+      DB_GRPC_TARGET: ${DB_GRPC_TARGET:-db-grpc:50051}
+      DB_GRPC_TLS_ENABLED: ${DB_GRPC_TLS_ENABLED:-false}
+      DB_GRPC_TLS_CA_FILE: ${DB_GRPC_TLS_CA_FILE:-}
+      DB_GRPC_TIMEOUT_SECONDS: ${DB_GRPC_TIMEOUT_SECONDS:-10.0}
+      REGION_PROFILES_FILE: ${REGION_PROFILES_FILE:-/etc/phedron/config/region-profiles.json}
+      BUSINESS_PROFILES_FILE: ${BUSINESS_PROFILES_FILE:-/etc/phedron/config/business-profiles.json}
+      KEYCLOAK_URL: ${KEYCLOAK_URL}
+      KEYCLOAK_REALM: ${KEYCLOAK_REALM}
+      KEYCLOAK_CLIENT_ID: ${KEYCLOAK_CLIENT_ID}
+      KEYCLOAK_AUDIENCE: ${KEYCLOAK_AUDIENCE:-}
+      ORDER_MANAGER_RESOURCE_ID: ${ORDER_MANAGER_RESOURCE_ID:-order-manager}
+      ORDER_MANAGER_ROLE: ${ORDER_MANAGER_ROLE:-operator}
+      OMS_API_BASE_URL: ${OMS_API_BASE_URL}
+      OMS_OAUTH_TOKEN_URL: ${OMS_OAUTH_TOKEN_URL}
+      OMS_CLIENT_ID: ${OMS_CLIENT_ID}
+      OMS_CLIENT_SECRET: ${OMS_CLIENT_SECRET}
+      OMS_OAUTH_SCOPE: ${OMS_OAUTH_SCOPE:-openid email profile}
+      OMS_CLIENT_NO: ${OMS_CLIENT_NO:-CLIENT_01}
+      OMS_BUSINESS_CASE_NO: ${OMS_BUSINESS_CASE_NO:-STANDARD_DELIVERY}
+      OMS_CE_SOURCE: ${OMS_CE_SOURCE:-urn:phedron:order-simulator}
+      OMS_CE_KNAPP_ACCOUNT: ${OMS_CE_KNAPP_ACCOUNT}
+      OMS_CE_KNAPP_STAGE: ${OMS_CE_KNAPP_STAGE:-QA}
+      OMS_CE_KNAPP_INSTANCE: ${OMS_CE_KNAPP_INSTANCE:-}
+      OMS_REQUEST_TIMEOUT_SECONDS: ${OMS_REQUEST_TIMEOUT_SECONDS:-30.0}
+      SCHEDULER_ENABLED: ${SCHEDULER_ENABLED:-false}
+      SCHEDULER_INTERVAL_SECONDS: ${SCHEDULER_INTERVAL_SECONDS:-300}
+      SCHEDULER_AREA_PROFILE_ID: ${SCHEDULER_AREA_PROFILE_ID:-1}
+      SCHEDULER_BUSINESS_PROFILE_CODE: ${SCHEDULER_BUSINESS_PROFILE_CODE:-food}
+      SCHEDULER_CONCURRENCY: ${SCHEDULER_CONCURRENCY:-5}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:8080,https://localhost:8080}
+    ports:
+      - "${BACKEND_PORT:-8443}:8443"
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import os, ssl, urllib.request; ctx = ssl.create_default_context(); ctx.check_hostname = False; ctx.verify_mode = ssl.CERT_NONE; scheme = 'https' if os.getenv('TLS_ENABLED', 'true').lower() == 'true' else 'http'; urllib.request.urlopen(f'{scheme}://127.0.0.1:8443/health', context=ctx if scheme == 'https' else None, timeout=3)",
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    networks:
+      - oms_sim_net
+
+  frontend:
+    image: ghcr.io/${GITHUB_OWNER}/${GITHUB_REPO}-frontend:latest
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: oms-sim-frontend
+    restart: unless-stopped
+    depends_on:
+      - backend
+    environment:
+      KEYCLOAK_URL: ${KEYCLOAK_URL}
+      KEYCLOAK_REALM: ${KEYCLOAK_REALM}
+      KEYCLOAK_CLIENT_ID: ${KEYCLOAK_CLIENT_ID}
+      ORDER_MANAGER_RESOURCE_ID: ${ORDER_MANAGER_RESOURCE_ID:-order-manager}
+      ORDER_MANAGER_ROLE: ${ORDER_MANAGER_ROLE:-operator}
+      SESSION_IDLE_TIMEOUT_SECONDS: ${SESSION_IDLE_TIMEOUT_SECONDS:-900}
+      API_BASE_URL: ${API_BASE_URL:-https://localhost:8443}
+    ports:
+      - "${FRONTEND_PORT:-8080}:8080"
+    networks:
+      - oms_sim_net
+
+volumes:
+  postgres_data:
+
+networks:
+  oms_sim_net:
+    driver: bridge

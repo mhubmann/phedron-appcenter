@@ -1,0 +1,20 @@
+{
+  "version": "1.0",
+  "profiles": [
+    {
+      "code": "food",
+      "name": "Food",
+      "description": "Grocery assortment covering fresh produce, chilled dairy, bakery, pantry staples, fresh seafood, and beverages.",
+      "article_categories": [
+        "Dairy & Chilled",
+        "Bakery",
+        "Pantry",
+        "Beverages",
+        "Fresh & Seafood",
+        "Fresh Produce"
+      ],
+      "average_order_lines": 12,
+      "outlier_exceed_percentage": 10
+    }
+  ]
+}
