@@ -4,6 +4,25 @@ This manual documents container configuration, TLS certificate management, Keycl
 
 ---
 
+### Quick Start
+
+Before starting, copy `.env.example` to `.env` and replace the placeholder
+PostgreSQL, Keycloak, OMS, and CloudEvents values. `POSTGRES_DSN` must match the
+database credentials and use the Compose service name `postgres`.
+
+Generate local TLS files and start the stack:
+
+```sh
+./certs/generate-dev-certs.sh
+docker compose up --build -d
+```
+
+For RHEL/Podman, use `podman compose up --build -d`. The PWA is exposed on
+`https://localhost:8080` and the backend API on `https://localhost:8443` by
+default. Use `docker compose ps` or `podman compose ps` to verify the services.
+Stop the stack with `down`; add `-v` only when the persisted PostgreSQL volume
+should also be deleted.
+
 ## 1. Container Architecture & RHEL 10.3 (Podman) Deployment
 
 The platform runs as four standard OCI containers orchestrated via `docker-compose.yml` (compatible with `podman compose` on RHEL 10.3):
