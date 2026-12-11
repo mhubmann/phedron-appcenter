@@ -21,7 +21,8 @@ class Settings(BaseSettings):
     DB_GRPC_TLS_CA_FILE: str = ""
 
     # JSON Region & Business Profile Configs
-    REGION_PROFILES_FILE: str = "/etc/phedron/config/region-profiles.json"
+    REGION_PROFILES_FILE: str = "/etc/phedron/config/regions"
+    REGION_PROFILES_DIR: str = ""
     BUSINESS_PROFILES_FILE: str = "/etc/phedron/config/business-profiles.json"
 
     @property

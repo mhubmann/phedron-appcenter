@@ -1,19 +1,36 @@
+import re
 from contextlib import asynccontextmanager
 from typing import Any
 from uuid import UUID
-from fastapi import Depends, FastAPI, HTTPException, Query, status
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, status
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from .auth import require_order_manager_operator
 from .config import get_settings
-from .grpc_db_client import DBGrpcClient
-from .models import AreaProfileData, ArticleData, BusinessProfileData, CustomerData
+from .grpc_db_client import (
+    CustomerAlreadyExistsError,
+    CustomerValidationError,
+    DBGrpcClient,
+)
+from .models import (
+    AreaProfileData,
+    ArticleData,
+    BusinessProfileData,
+    CustomerAddressData,
+    CustomerData,
+    GeoLocationData,
+)
 from .oms_client import OMSClient
 from .oms_token_manager import OMSTokenManager
 from .schemas import (
     AreaProfileOut,
     ArticleOut,
     BusinessProfileOut,
+    CustomerAddressSchema,
+    CustomerCreateRequest,
     CustomerOut,
+    GeoLocationSchema,
     SimulationRunOut,
     SimulationStartRequest,
 )
@@ -56,6 +73,61 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+_CUSTOMER_NO_PATH_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_exception_handler(
+    request: Request, exc: RequestValidationError
+) -> JSONResponse:
+    if request.url.path.startswith("/api/customers"):
+        return JSONResponse(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            content={"detail": exc.errors()},
+        )
+    return JSONResponse(
+        status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+        content={"detail": exc.errors()},
+    )
+
+
+def _to_customer_out(customer: CustomerData) -> CustomerOut:
+    addresses = [
+        CustomerAddressSchema(
+            firstName=addr.first_name,
+            lastName=addr.last_name,
+            street=addr.street,
+            houseNo=addr.house_no,
+            postalCode=addr.postal_code,
+            placeName=addr.place_name,
+            country=addr.country,
+            geoLocation=(
+                GeoLocationSchema(
+                    latitude=addr.geo_location.latitude,
+                    longitude=addr.geo_location.longitude,
+                )
+                if addr.geo_location is not None
+                else None
+            ),
+            addressDetail=addr.address_detail,
+            instructions=addr.instructions,
+        )
+        for addr in customer.customer_addresses
+    ]
+    return CustomerOut(
+        id=customer.id,
+        customerNo=customer.customer_no,
+        customerType=customer.customer_type,  # type: ignore[arg-type]
+        customerClassification=customer.customer_classification,  # type: ignore[arg-type]
+        regionProfile=customer.region_profile or None,
+        customerAddresses=addresses,
+        areaProfileId=customer.area_profile_id,
+        email=customer.email,
+        phone=customer.phone,
+        createdAt=customer.created_at,
+    )
 
 
 @app.get("/health")
@@ -109,8 +181,80 @@ async def list_customers(
     area_profile_id: int | None = Query(default=None),
     limit: int = Query(default=50, ge=1, le=200),
     _auth: dict[str, Any] = Depends(require_order_manager_operator),
-) -> list[CustomerData]:
-    return await db_client.list_customers(area_profile_id=area_profile_id, limit=limit)
+) -> list[CustomerOut]:
+    customers = await db_client.list_customers(
+        area_profile_id=area_profile_id, limit=limit
+    )
+    return [_to_customer_out(c) for c in customers]
+
+
+@app.post(
+    "/api/customers",
+    response_model=CustomerOut,
+    status_code=status.HTTP_201_CREATED,
+)
+async def create_customer(
+    body: CustomerCreateRequest,
+    _auth: dict[str, Any] = Depends(require_order_manager_operator),
+) -> CustomerOut:
+    addresses = [
+        CustomerAddressData(
+            first_name=addr.firstName,
+            last_name=addr.lastName,
+            street=addr.street,
+            house_no=addr.houseNo,
+            postal_code=addr.postalCode,
+            place_name=addr.placeName,
+            country=addr.country,
+            geo_location=(
+                GeoLocationData(
+                    latitude=addr.geoLocation.latitude,
+                    longitude=addr.geoLocation.longitude,
+                )
+                if addr.geoLocation is not None
+                else None
+            ),
+            address_detail=addr.addressDetail,
+            instructions=addr.instructions,
+        )
+        for addr in body.customerAddresses
+    ]
+    try:
+        created = await db_client.create_customer(
+            customer_no=body.customerNo,
+            customer_type=body.customerType,
+            customer_classification=body.customerClassification,
+            region_profile=body.regionProfile,
+            customer_addresses=addresses,
+        )
+    except CustomerAlreadyExistsError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail=str(exc)
+        ) from exc
+    except CustomerValidationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
+        ) from exc
+    return _to_customer_out(created)
+
+
+@app.get("/api/customers/{customer_no}", response_model=CustomerOut)
+async def get_customer_by_no(
+    customer_no: str,
+    _auth: dict[str, Any] = Depends(require_order_manager_operator),
+) -> CustomerOut:
+    if not _CUSTOMER_NO_PATH_RE.match(customer_no):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid customerNo format",
+        )
+    customer = await db_client.get_customer_by_no(customer_no)
+    if customer is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Customer '{customer_no}' not found",
+        )
+    return _to_customer_out(customer)
 
 
 @app.get("/api/simulations", response_model=list[SimulationRunOut])

@@ -4,9 +4,10 @@
 
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
 
--- 1. Regional Area Profiles (synced from region-profiles.json)
+-- 1. Regional Area Profiles (synced from region-profiles.json or separate region JSONs)
 CREATE TABLE IF NOT EXISTS area_profiles (
     id SERIAL PRIMARY KEY,
+    config_version VARCHAR(32) NOT NULL DEFAULT '1.0',
     code VARCHAR(64) NOT NULL UNIQUE,
     name VARCHAR(100) NOT NULL UNIQUE,
     locale VARCHAR(16) NOT NULL,
@@ -14,10 +15,10 @@ CREATE TABLE IF NOT EXISTS area_profiles (
     default_city VARCHAR(128) NOT NULL,
     allowed_cities JSONB NOT NULL DEFAULT '[]'::jsonb,
     postal_code_patterns JSONB NOT NULL DEFAULT '[]'::jsonb,
-    default_order_count INTEGER NOT NULL CHECK (default_order_count > 0),
-    max_orders INTEGER NULL CHECK (max_orders IS NULL OR max_orders >= 1),
+    default_order_count INTEGER NOT NULL CHECK (default_order_count >= 0),
+    max_orders BIGINT NULL CHECK (max_orders IS NULL OR max_orders >= 0),
     existing_customer_ratio NUMERIC(4, 3) NOT NULL CHECK (existing_customer_ratio >= 0.0 AND existing_customer_ratio <= 1.0),
-    default_mode VARCHAR(16) NOT NULL CHECK (default_mode IN ('fast', 'normal')),
+    default_mode VARCHAR(16) NOT NULL CHECK (default_mode IN ('fast', 'normal', 'slow')),
     min_concurrency INTEGER NOT NULL DEFAULT 1 CHECK (min_concurrency >= 1),
     max_concurrency INTEGER NOT NULL DEFAULT 10 CHECK (max_concurrency >= min_concurrency),
     default_concurrency INTEGER NOT NULL DEFAULT 5 CHECK (default_concurrency >= min_concurrency AND default_concurrency <= max_concurrency),
@@ -36,26 +37,47 @@ CREATE TABLE IF NOT EXISTS business_profiles (
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
--- 3. Synthetic & Reused Customers
+-- 3. Customers (aligned with OpenAPI Customer 1.0.1 contract)
 CREATE TABLE IF NOT EXISTS customers (
     id BIGSERIAL PRIMARY KEY,
-    external_customer_no VARCHAR(64) NOT NULL UNIQUE,
-    first_name VARCHAR(128) NOT NULL,
-    last_name VARCHAR(128) NOT NULL,
-    email VARCHAR(256) NOT NULL,
-    phone VARCHAR(64) NOT NULL,
-    street VARCHAR(256) NOT NULL,
-    house_number VARCHAR(32) NOT NULL DEFAULT '1',
-    postal_code VARCHAR(32) NOT NULL,
-    city VARCHAR(128) NOT NULL,
-    country_code VARCHAR(2) NOT NULL,
+    customer_no VARCHAR(64) NOT NULL UNIQUE CHECK (customer_no ~ '^[A-Za-z0-9_-]+$'),
+    customer_type VARCHAR(24) NOT NULL DEFAULT 'PRIVATE' CHECK (customer_type IN ('PRIVATE', 'BUSINESS', 'GOVERNMENTAL')),
+    customer_classification VARCHAR(4) NOT NULL DEFAULT 'BX' CHECK (customer_classification IN ('AX', 'AY', 'AZ', 'BX', 'BY', 'BZ', 'CX', 'CY', 'CZ')),
+    region_profiles JSONB NOT NULL DEFAULT '[]'::jsonb,
     area_profile_id INTEGER NOT NULL REFERENCES area_profiles(id) ON DELETE RESTRICT,
+    email VARCHAR(256) NOT NULL DEFAULT '',
+    phone VARCHAR(64) NOT NULL DEFAULT '',
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
 CREATE INDEX IF NOT EXISTS idx_customers_area_profile ON customers(area_profile_id);
+CREATE INDEX IF NOT EXISTS idx_customers_region_profiles_gin ON customers USING GIN (region_profiles);
 
--- 4. Product Catalog Articles
+-- 4. Customer Addresses (0..N per Customer with optional GeoLocation)
+CREATE TABLE IF NOT EXISTS customer_addresses (
+    id BIGSERIAL PRIMARY KEY,
+    customer_id BIGINT NOT NULL REFERENCES customers(id) ON DELETE CASCADE,
+    first_name VARCHAR(100) NOT NULL,
+    last_name VARCHAR(100) NOT NULL DEFAULT '',
+    street VARCHAR(150) NOT NULL,
+    house_no VARCHAR(20) NOT NULL,
+    postal_code VARCHAR(20) NOT NULL,
+    place_name VARCHAR(100) NOT NULL,
+    country VARCHAR(60) NOT NULL,
+    latitude DOUBLE PRECISION NULL CHECK (latitude IS NULL OR (latitude >= -90 AND latitude <= 90)),
+    longitude DOUBLE PRECISION NULL CHECK (longitude IS NULL OR (longitude >= -180 AND longitude <= 180)),
+    address_detail VARCHAR(255) NOT NULL DEFAULT '',
+    instructions VARCHAR(255) NOT NULL DEFAULT '',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    CONSTRAINT chk_geo_location_pair CHECK (
+        (latitude IS NULL AND longitude IS NULL) OR (latitude IS NOT NULL AND longitude IS NOT NULL)
+    )
+);
+
+CREATE INDEX IF NOT EXISTS idx_customer_addresses_customer_id ON customer_addresses(customer_id);
+CREATE INDEX IF NOT EXISTS idx_customer_addresses_region_lookup ON customer_addresses(country, place_name, postal_code);
+
+-- 5. Product Catalog Articles
 CREATE TABLE IF NOT EXISTS articles (
     id SERIAL PRIMARY KEY,
     sku VARCHAR(64) NOT NULL UNIQUE,
@@ -69,12 +91,12 @@ CREATE TABLE IF NOT EXISTS articles (
 
 CREATE INDEX IF NOT EXISTS idx_articles_active ON articles(active);
 
--- 5. Simulation Execution Runs
+-- 6. Simulation Execution Runs
 CREATE TABLE IF NOT EXISTS simulation_runs (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     area_profile_id INTEGER NOT NULL REFERENCES area_profiles(id) ON DELETE RESTRICT,
     business_profile_id INTEGER REFERENCES business_profiles(id) ON DELETE RESTRICT,
-    mode VARCHAR(16) NOT NULL CHECK (mode IN ('fast', 'normal')),
+    mode VARCHAR(16) NOT NULL CHECK (mode IN ('fast', 'normal', 'slow')),
     concurrency INTEGER NOT NULL DEFAULT 5 CHECK (concurrency >= 1),
     existing_customer_ratio NUMERIC(4, 3) NOT NULL DEFAULT 0.500,
     target_orders INTEGER NOT NULL CHECK (target_orders > 0),
@@ -96,28 +118,37 @@ CREATE TABLE IF NOT EXISTS simulation_runs (
 CREATE INDEX IF NOT EXISTS idx_simulation_runs_started_at ON simulation_runs(started_at DESC);
 
 -- ==============================================================================
--- Seed Data: Region Profiles (Madrid, London, Vienna)
+-- Seed Data: Region Profiles (ES, GB, AT, MX — synced in full by db-grpc)
 -- ==============================================================================
 INSERT INTO area_profiles (
-    code, name, locale, country_code, default_city, allowed_cities, postal_code_patterns,
+    config_version, code, name, locale, country_code, default_city, allowed_cities, postal_code_patterns,
     default_order_count, max_orders, existing_customer_ratio, default_mode,
     min_concurrency, max_concurrency, default_concurrency
 )
 VALUES
     (
-        'madrid', 'Madrid', 'es_ES', 'ES', 'Madrid', '["Madrid"]'::jsonb,
-        '["28001","28002","28003","28004","28005","28006","28007","28008","28009","2801#","2802#","2803#","2804#","28050","28051","28052","28053","28054","28055"]'::jsonb,
-        25, NULL, 0.400, 'normal', 1, 10, 5
+        '1.0', 'madrid', 'Madrid', 'es_ES', 'ES', 'Madrid',
+        '[{"name":"Madrid","postal_code_patterns":["28001","28002","28003","28004","28005","28006","28007","28008","28009","2801#","2802#","2803#","2804#","28050","28051","28052","28053","28054","28055","28070","28071","28080","28082","28083","28085","28086","28087"]}]'::jsonb,
+        '["28001","28002","28003","28004","28005","28006","28007","28008","28009","2801#","2802#","2803#","2804#","28050","28051","28052","28053","28054","28055","28070","28071","28080","28082","28083","28085","28086","28087"]'::jsonb,
+        25, NULL, 0.920, 'normal', 1, 10, 5
     ),
     (
-        'london', 'London', 'en_GB', 'GB', 'London', '["London"]'::jsonb,
+        '1.0', 'london', 'London', 'en_GB', 'GB', 'London',
+        '[{"name":"London","postal_code_patterns":["SW1A #AA","E1 #AA","EC2A #AA","W1D #AA","NW1 #AA","SE1 #AA","N1 #AA"]}]'::jsonb,
         '["SW1A #AA","E1 #AA","EC2A #AA","W1D #AA","NW1 #AA","SE1 #AA","N1 #AA"]'::jsonb,
-        40, 2000, 0.500, 'normal', 1, 10, 5
+        40, 2000, 0.950, 'normal', 1, 10, 5
     ),
     (
-        'vienna', 'Vienna', 'de_AT', 'AT', 'Vienna', '["Vienna"]'::jsonb,
+        '1.0', 'vienna', 'Vienna', 'de_AT', 'AT', 'Vienna',
+        '[{"name":"Vienna","postal_code_patterns":["1010","1020","1030","1040","1050","1060","1070","1080","1090","1100","1110","1120","1130","1140","1150","1160","1170","1180","1190","1200","1210","1220","1230"]}]'::jsonb,
         '["1010","1020","1030","1040","1050","1060","1070","1080","1090","1100","1110","1120","1130","1140","1150","1160","1170","1180","1190","1200","1210","1220","1230"]'::jsonb,
-        20, 500, 0.600, 'fast', 1, 8, 5
+        20, 500, 0.970, 'fast', 1, 8, 5
+    ),
+    (
+        '1.0', 'cdmx', 'Ciudad de México', 'es_MX', 'MX', 'Ciudad de México',
+        '[{"name":"Ciudad de México","postal_code_patterns":["01###","02###","03###","04###","05###","06###","07###","08###","09###","10###","11###","12###","13###","14###","15###","16###"]}]'::jsonb,
+        '["01###","02###","03###","04###","05###","06###","07###","08###","09###","10###","11###","12###","13###","14###","15###","16###"]'::jsonb,
+        30, NULL, 0.930, 'normal', 1, 10, 5
     )
 ON CONFLICT (name) DO NOTHING;
 

@@ -1,0 +1,102 @@
+{
+  "version": "1.0",
+  "profiles": [
+    {
+      "code": "cdmx",
+      "name": "Ciudad de México",
+      "locale": "es_MX",
+      "country_code": "MX",
+      "core_city": "Ciudad de México",
+      "allowed_cities": [
+        {
+          "name": "Ciudad de México",
+          "postal_code_patterns": [
+            "01###", "02###", "03###", "04###", "05###", "06###", "07###", "08###",
+            "09###", "10###", "11###", "12###", "13###", "14###", "15###", "16###"
+          ]
+        },
+        {
+          "name": "Huixquilucan",
+          "postal_code_patterns": ["527##"]
+        },
+        {
+          "name": "Atizapán de Zaragoza",
+          "postal_code_patterns": ["529##"]
+        },
+        {
+          "name": "Naucalpan de Juárez",
+          "postal_code_patterns": ["53###"]
+        },
+        {
+          "name": "Tlalnepantla de Baz",
+          "postal_code_patterns": ["540##", "541##"]
+        },
+        {
+          "name": "Nicolás Romero",
+          "postal_code_patterns": ["544##"]
+        },
+        {
+          "name": "Cuautitlán",
+          "postal_code_patterns": ["546##"]
+        },
+        {
+          "name": "Cuautitlán Izcalli",
+          "postal_code_patterns": ["547##"]
+        },
+        {
+          "name": "Tultitlán",
+          "postal_code_patterns": ["549##"]
+        },
+        {
+          "name": "Ecatepec de Morelos",
+          "postal_code_patterns": ["550##", "551##", "552##", "553##", "554##", "555##"]
+        },
+        {
+          "name": "Tecámac",
+          "postal_code_patterns": ["557##"]
+        },
+        {
+          "name": "Texcoco",
+          "postal_code_patterns": ["561##", "562##"]
+        },
+        {
+          "name": "Chicoloapan",
+          "postal_code_patterns": ["563##"]
+        },
+        {
+          "name": "Chimalhuacán",
+          "postal_code_patterns": ["563##"]
+        },
+        {
+          "name": "La Paz",
+          "postal_code_patterns": ["564##"]
+        },
+        {
+          "name": "Ixtapaluca",
+          "postal_code_patterns": ["565##"]
+        },
+        {
+          "name": "Chalco",
+          "postal_code_patterns": ["566##"]
+        },
+        {
+          "name": "Valle de Chalco Solidaridad",
+          "postal_code_patterns": ["566##"]
+        },
+        {
+          "name": "Nezahualcóyotl",
+          "postal_code_patterns": ["57###"]
+        }
+      ],
+      "concurrent_shoppers": {
+        "min": 1,
+        "max": 10,
+        "default_value": 5
+      },
+      "max_orders": null,
+      "default_order_count": 30,
+      "existing_customer_ratio": 0.93,
+      "default_mode": "normal"
+    }
+  ]
+}

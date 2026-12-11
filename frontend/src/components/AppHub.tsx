@@ -127,7 +127,7 @@ export const AppHub: React.FC<AppHubProps> = ({
               <div className="mt-5 grid grid-cols-1 gap-3 border-t border-slate-100 pt-4 sm:grid-cols-2 lg:grid-cols-4 text-xs text-slate-600">
                 <div>
                   <span className="block text-slate-400">Execution Modes</span>
-                  <span className="mt-0.5 block font-medium text-slate-800">Fast (0s) · Normal (2–12s)</span>
+                  <span className="mt-0.5 block font-medium text-slate-800">Fast (0s) · Normal (2–12s) · Slow (12–30s)</span>
                 </div>
                 <div>
                   <span className="block text-slate-400">Permission Profile</span>

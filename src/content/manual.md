@@ -19,14 +19,15 @@ The platform runs as four standard OCI containers orchestrated via `docker-compo
 
 - **External OMS Gateway:** Calls `CustomerOrderPlanning`, `CustomerOrderPlanningConfirm`, and `ReservationAbort` over HTTPS **REST with JSON payloads** and CloudEvents headers.
 - **Internal Database Layer:** Because PostgreSQL natively communicates via its binary wire protocol rather than gRPC directly, `db-grpc` sits directly in front of PostgreSQL with a warm `asyncpg` connection pool and exposes typed **HTTP/2 binary Protobuf gRPC** RPCs (`phedron.db.v1.PhedronDatabaseService`) to the backend.
+- **Normalized Customer Domain Model (`Customer` 1.0.1):** PostgreSQL stores immutable unique `customer_no` (`^[A-Za-z0-9_-]{1,64}$`), `customer_type` (`PRIVATE`, `BUSINESS`, `GOVERNMENTAL`), `customer_classification` (`AX`–`CZ`), `region_profiles` (`JSONB`), and `0..N` child rows in `customer_addresses` (`firstName`, `lastName`, `street`, `houseNo`, `postalCode`, `placeName`, `country`, optional `geoLocation` latitude/longitude, `addressDetail`, `instructions`). Exposed internally over gRPC (`CreateCustomer`, `GetCustomerByNo`, `ListCustomers`, `PickEligibleCustomers`) and via authenticated REST endpoints (`POST /api/customers` returning `201`/`400`/`409`, `GET /api/customers/{customerNo}` returning `200`/`404`).
 
 ### SELinux & Volume Mounts on RHEL 10.3
 
 All bind-mounted host volumes in `docker-compose.yml` use the `:Z` (or `:ro,Z`) SELinux relabeling suffix so rootless Podman containers can read/write safely under enforcing SELinux:
 
-- `./db/init.sql:/docker-entrypoint-initdb.d/init.sql:Z` — Initializes tables and seeds `Madrid`, `London`, `Vienna`, `Food`, plus 40 catalog articles on first database start.
+- `./db/init.sql:/docker-entrypoint-initdb.d/init.sql:Z` — Initializes tables and seeds `Madrid`, `London`, `Vienna`, `Ciudad de México`, `Food`, plus 40 catalog articles on first database start.
 - `${HOST_CERTS_DIR:-./certs}:/etc/phedron/certs:ro,Z` — Mounts the TLS certificate and private key read-only into `backend` and `db-grpc`.
-- `${HOST_PROFILES_DIR:-./backend/config}:/etc/phedron/config:ro,Z` — Mounts JSON-based `region-profiles.json` and `business-profiles.json` read-only into `db-grpc` and `backend`.
+- `${HOST_PROFILES_DIR:-./backend/config}:/etc/phedron/config:ro,Z` — Mounts per-country region configs (`regions/*.json`) and `business-profiles.json` read-only into `db-grpc` and `backend`.
 
 ### Runtime Configuration Without Rebuilding
 
@@ -45,11 +46,20 @@ All containers read settings from `.env` / container environment variables:
 | `DB_GRPC_TARGET` / `DB_GRPC_PORT` | `db-grpc:50051` / `50051` | Internal HTTP/2 gRPC target address and listening port for PostgreSQL operations. |
 | `DB_GRPC_TLS_ENABLED` / `DB_GRPC_TLS_CA_FILE` | `false` / *(empty)* | Enables TLS on internal gRPC channel between `backend` and `db-grpc`. |
 | `HOST_PROFILES_DIR` | `./backend/config` | Host folder containing JSON profile configs mounted into `/etc/phedron/config:ro,Z`. |
-| `REGION_PROFILES_FILE` | `/etc/phedron/config/region-profiles.json` | Path inside the container to the JSON region profile definitions. |
+| `REGION_PROFILES_FILE` | `/etc/phedron/config/regions` | Directory of per-country `*.json` files (`at.json`, `es.json`, `gb.json`, `mx.json`), a single JSON file (`{ version, profiles }` or `[...]`), or comma-separated paths. |
+| `REGION_PROFILES_DIR` | *(empty)* | Optional override directory of separate per-country or per-region `*.json` files (takes precedence over `REGION_PROFILES_FILE` when set). |
 | `BUSINESS_PROFILES_FILE` | `/etc/phedron/config/business-profiles.json` | Path inside the container to the JSON business profile definitions. |
 | `API_BASE_URL` | `https://localhost:8443` | Backend HTTPS URL injected into the PWA via `/env-config.js`. |
 | `CORS_ORIGINS` | `https://localhost:8080,http://localhost:8080` | Comma-separated allowed origins for FastAPI CORS middleware. |
 | `BACKEND_PORT` / `FRONTEND_PORT` | `8443` / `8080` | Host port mappings exposed by Podman / Docker Compose. |
+
+### Automated SBOM + AI-BOM, Container Attestations & Immutable Release `bom.json`
+
+Every build run in `.github/workflows/build-and-push.yml` produces a unified **CycloneDX v1.6** document combining the container software inventory (**SBOM**) and AI/synthetic-data inventory (**AI-BOM**):
+
+- **Per-Container SBOM + AI-BOM & OCI Attestations:** Syft (`anchore/sbom-action`) scans each pushed GHCR image digest (`backend`, `db-grpc`, `frontend`), and `.github/scripts/generate_bom.py` enriches it with AI-BOM metadata (`machine-learning-model` cards, AI SDK discovery, `Faker` stochastic shopper generators, and profile dataset hashes). GitHub Actions attaches both the CycloneDX BOM (`actions/attest-sbom@v2`) and SLSA build provenance (`actions/attest-build-provenance@v2`) directly to each container digest in `ghcr.io`.
+- **Unified `bom.json` & Immutable Release Assets:** The downstream `finalize-bom-release` job merges all three service BOMs into a single `bom.json` + `bom.json.sha256` artifact. On version tags (`v*`) or published GitHub Releases, it uploads `bom.json` and `bom.json.sha256` **without overwrite (`--clobber` disabled)** and refuses to replace an existing asset so release BOMs remain immutable.
+- **Verification:** Verify container attestations via `gh attestation verify oci://ghcr.io/<owner>/<repo>-backend:latest --owner <owner>` and verify release downloads via `sha256sum -c bom.json.sha256`.
 
 ---
 
@@ -156,13 +166,15 @@ Every request sent by `OMSClient` includes these CloudEvents headers required by
 
 Simulation behavior is driven by two hot-synced JSON files mounted at `/etc/phedron/config`:
 
-### Region Profiles (`region-profiles.json`)
+### Region Profiles (Per-Country `regions/*.json` or Single JSON)
 
-Each region profile defines strict geographic containment and workload guardrails:
+Region profiles follow the **`regionprofile.v1`** Protobuf contract (`RegionProfile`, `AllowedCity`, `ConcurrentShoppers`, `DeliveryMode`, and `RegionProfileService` RPCs `GetRegionProfile`, `ListRegionProfiles`, and `UpsertRegionProfile` on `db-grpc`):
 
-- **Core Region Containment:** `core_city`, `allowed_cities`, and `postal_code_patterns` (`#` digit, `?` uppercase letter) ensure both newly generated Faker customers and reused PostgreSQL customers strictly match that city and postal zone (for example, `Madrid` never generates or reuses `Barcelona`, `Graz`, or `Paris` addresses).
-- **Concurrent Shoppers (`concurrent_shoppers`):** Per-region `{ "min", "max", "default" }` bounds controlling the UI slider and enforced by the backend API.
-- **Max Orders (`max_orders`):** Maximum orders allowed per simulation run (`null` = unlimited; minimum `1` when set).
+- **Per-Country Split (`regions/*.json`) vs. Single Array:** By default, profiles are organized into per-country JSON files under `/etc/phedron/config/regions/` (`at.json` for Vienna, `es.json` for Madrid & surrounding municipalities, `gb.json` for London, `mx.json` for Ciudad de México & Valley of Mexico municipalities). You can also point `REGION_PROFILES_FILE` or `REGION_PROFILES_DIR` at any custom directory, comma-separated list, or single JSON file (`{ "version": "1.0", "profiles": [...] }`, `[...]`, or single profile object) and `db-grpc` will hot-sync changes into PostgreSQL automatically.
+- **Per-City Containment (`allowed_cities`):** Each entry in `allowed_cities` defines `{ "name": "<city>", "postal_code_patterns": [...] }` (`#` digit, `?` uppercase letter), guaranteeing reused and newly generated Faker customers strictly match both that municipality and that municipality's exact postal patterns.
+- **Concurrent Shoppers (`concurrent_shoppers`):** Per-region `{ "min", "max", "default_value" }` bounds controlling the UI slider and enforced by the backend API.
+- **Max Orders (`max_orders`):** `optional int64` cap (`null` = unlimited, `0` = orders disabled, or positive integer).
+- **Default Delivery Mode (`default_mode`):** `fast` (`0s`), `normal` (`2–12s`), or `slow` (`12–30s`).
 
 ### Business Profiles (`business-profiles.json`)
 
@@ -180,22 +192,22 @@ Each business profile controls basket assortment and order line sizing (starting
 
 - **App Hub:** Entry workspace showing active and upcoming platform modules plus live counts of Region Profiles, Business Profiles, Catalog Articles, and Recorded Runs. Click **Open Order Manager** to configure and run simulations.
 - **Order Manager:** Main simulation control panel and live execution monitor.
-- **Catalog & Customers:** Searchable inspector for active PostgreSQL `articles`, regional `customers`, and the **Profiles** tab showing the live JSON Region & Business Profile definitions.
+- **Catalog & Customers:** Searchable inspector for active PostgreSQL `articles`, regional `customers`, and the **Profiles** tab featuring country filters, compact coverage metrics, and a searchable per-region municipality & postcode browser.
 - **Run History:** Audit table of past and active `simulation_runs`. Click **Inspect Log** on any row to reload its counters and shopper transaction log in the Order Manager view.
 - **Manual:** In-app copy of this guide for self-service reference.
 
 ### Order Manager Control Panel Parameters
 
-Selecting a **Region Profile** and **Business Profile** populates regional defaults and limits before clicking **Start Simulation**:
+Filter by **Country** (when multiple countries are configured) or pick directly from the country-grouped **Region Profile** selector alongside a **Business Profile** before clicking **Start Simulation**. Click **Browse cities** beneath the Region Profile selector to search all allowed municipalities and postal code patterns without leaving the control panel:
 
 | Parameter | Range / Options | What It Controls & What to Expect |
 | :--- | :--- | :--- |
-| **Region Profile** | `Madrid`, `London`, `Vienna` | Enforces core-city & postal-code containment for reused/Faker customers and applies the profile's concurrency bounds and `max_orders` limit. |
+| **Country & Region Profile** | `AT (Vienna)`, `ES (Madrid)`, `GB (London)`, `MX (Ciudad de México)` | Enforces municipality & postal-code containment for reused/Faker customers and applies the profile's concurrency bounds, default existing-customer ratio, delivery mode, and `max_orders` cap. |
 | **Business Profile** | `Food` *(JSON extensible)* | Filters eligible catalog categories and sets `average_order_lines` plus `outlier_exceed_percentage` (default `10%`) for natural-number basket sizing. |
-| **Number of Orders** | `1` – `max_orders` *(or unlimited if `null`)* | Total number of virtual shopper journeys spawned during this simulation run. |
+| **Number of Orders** | `1` – `max_orders` *(unlimited if `null`, disabled if `0`)* | Total number of virtual shopper journeys spawned during this simulation run. |
 | **Concurrent Shoppers** | Slider `min` – `max` *(region default)* | Maximum parallel virtual shoppers running simultaneously via `asyncio.Semaphore`. |
 | **Existing Customer Usage Rate** | Slider `0%` – `100%` | Probability that each shopper reuses an existing core-region customer from Postgres instead of generating a new regional customer via Faker. |
-| **Creation Mode** | `Fast` / `Normal` | **Fast (`0s`):** Sends planning and confirmation calls immediately with zero think-time delay. **Normal (`2–12s`):** Sleeps randomized human-like intervals between browsing, line additions, and checkout. |
+| **Delivery Mode** | `Fast` / `Normal` / `Slow` | **Fast (`0s`):** Immediate planning and confirmation calls. **Normal (`2–12s`):** Human-like think-time intervals. **Slow (`12–30s`):** Extended pacing for sustained low-rate load tests. |
 
 ### What Happens During a Simulation (Virtual Shopper State Machine)
 

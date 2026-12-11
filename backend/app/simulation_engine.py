@@ -65,16 +65,17 @@ class LiveRunState:
             self.event_log = self.event_log[-250:]
 
 
-def _contact_payload(customer: CustomerData) -> dict[str, Any]:
+def _contact_payload(customer: CustomerData, profile: AreaProfileData) -> dict[str, Any]:
+    primary = customer.customer_addresses[0] if customer.customer_addresses else None
     return {
-        "contactNo": customer.external_customer_no,
-        "firstName": customer.first_name,
-        "lastName": customer.last_name,
-        "country": customer.country_code,
-        "postalCode": customer.postal_code,
-        "houseNumber": customer.house_number,
-        "placeName": customer.city,
-        "street": customer.street,
+        "contactNo": customer.customer_no,
+        "firstName": primary.first_name if primary else "Customer",
+        "lastName": (primary.last_name or "") if primary else "",
+        "country": primary.country if primary else profile.country_code,
+        "postalCode": primary.postal_code if primary else "",
+        "houseNumber": primary.house_no if primary else "1",
+        "placeName": primary.place_name if primary else profile.default_city,
+        "street": primary.street if primary else "",
         "emailAddress": customer.email,
         "phoneNumber": customer.phone,
     }
@@ -155,6 +156,10 @@ class SimulationManager:
 
         if target_orders < 1:
             raise ValueError("target_orders must be at least 1")
+        if profile.max_orders is not None and profile.max_orders == 0:
+            raise ValueError(
+                f"Region profile {profile.name} currently sets max_orders=0 (orders disabled)."
+            )
         if profile.max_orders is not None and target_orders > profile.max_orders:
             raise ValueError(
                 f"target_orders ({target_orders}) exceeds region profile {profile.name} limit of {profile.max_orders}"
@@ -239,6 +244,8 @@ class SimulationManager:
     async def _think_delay(self, mode: str) -> None:
         if mode == "normal":
             await asyncio.sleep(random.uniform(2.0, 12.0))
+        elif mode == "slow":
+            await asyncio.sleep(random.uniform(12.0, 30.0))
 
     async def _persist_progress(self, state: LiveRunState) -> None:
         await self._db_client.update_simulation_run_progress(
@@ -335,8 +342,11 @@ class SimulationManager:
             else:
                 state.new_customers_created += 1
 
-        contact = _contact_payload(customer)
-        customer_no = customer.external_customer_no
+        contact = _contact_payload(customer, profile)
+        customer_no = customer.customer_no
+        primary_addr = customer.customer_addresses[0] if customer.customer_addresses else None
+        display_city = primary_addr.place_name if primary_addr else profile.default_city
+        display_postal = primary_addr.postal_code if primary_addr else "-"
 
         basket_size = sample_order_line_count(
             business_profile.average_order_lines,
@@ -438,7 +448,7 @@ class SimulationManager:
                         reason=resp.reason,
                         detail=(
                             f"Locked slot {selected_timeslot['regionTimeSlotNo']} "
-                            f"({customer.city} {customer.postal_code} · target {len(planned_lines)} {business_profile.name} lines)."
+                            f"({display_city} {display_postal} · target {len(planned_lines)} {business_profile.name} lines)."
                         ),
                     )
             else:
@@ -690,7 +700,11 @@ class SimulationManager:
                 )
                 target_orders = profile.default_order_count
                 if profile.max_orders is not None:
+                    if profile.max_orders == 0 or target_orders == 0:
+                        continue
                     target_orders = min(target_orders, profile.max_orders)
+                if target_orders < 1:
+                    continue
 
                 await self.start_simulation(
                     area_profile_id=profile.id,

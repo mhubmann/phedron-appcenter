@@ -4,6 +4,12 @@ from uuid import UUID
 
 
 @dataclass(slots=True)
+class AllowedCityData:
+    name: str
+    postal_code_patterns: list[str]
+
+
+@dataclass(slots=True)
 class AreaProfileData:
     id: int
     code: str
@@ -11,7 +17,7 @@ class AreaProfileData:
     locale: str
     country_code: str
     default_city: str
-    allowed_cities: list[str]
+    allowed_cities: list[AllowedCityData]
     postal_code_patterns: list[str]
     default_order_count: int
     max_orders: int | None
@@ -34,19 +40,37 @@ class BusinessProfileData:
 
 
 @dataclass(slots=True)
+class GeoLocationData:
+    latitude: float
+    longitude: float
+
+
+@dataclass(slots=True)
+class CustomerAddressData:
+    first_name: str
+    street: str
+    house_no: str
+    postal_code: str
+    place_name: str
+    country: str
+    id: int | None = None
+    last_name: str | None = None
+    geo_location: GeoLocationData | None = None
+    address_detail: str | None = None
+    instructions: str | None = None
+
+
+@dataclass(slots=True)
 class CustomerData:
     id: int
-    external_customer_no: str
-    first_name: str
-    last_name: str
+    customer_no: str
+    customer_type: str
+    customer_classification: str
+    region_profile: list[str]
+    customer_addresses: list[CustomerAddressData]
+    area_profile_id: int
     email: str
     phone: str
-    street: str
-    house_number: str
-    postal_code: str
-    city: str
-    country_code: str
-    area_profile_id: int
     created_at: datetime
 
 

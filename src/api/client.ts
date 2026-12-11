@@ -5,6 +5,7 @@ import type {
   Article,
   BusinessProfile,
   Customer,
+  CustomerCreateRequest,
   SimulationRun,
   SimulationStartRequest,
 } from '../types/api';
@@ -54,6 +55,13 @@ export const apiClient = {
     apiFetch<Customer[]>(
       areaProfileId ? `/api/customers?area_profile_id=${areaProfileId}` : '/api/customers'
     ),
+  getCustomerByNo: (customerNo: string) =>
+    apiFetch<Customer>(`/api/customers/${encodeURIComponent(customerNo)}`),
+  createCustomer: (payload: CustomerCreateRequest) =>
+    apiFetch<Customer>('/api/customers', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
   getSimulations: () => apiFetch<SimulationRun[]>('/api/simulations'),
   getSimulation: (runId: string) => apiFetch<SimulationRun>(`/api/simulations/${runId}`),
   startSimulation: (payload: SimulationStartRequest) =>

@@ -1,0 +1,77 @@
+syntax = "proto3";
+
+package regionprofile.v1;
+
+option go_package = "example.com/regionprofile/v1;regionprofilev1";
+option java_multiple_files = true;
+option java_package = "com.example.regionprofile.v1";
+
+enum DeliveryMode {
+  DELIVERY_MODE_UNSPECIFIED = 0;
+  DELIVERY_MODE_NORMAL = 1;
+  DELIVERY_MODE_FAST = 2;
+  DELIVERY_MODE_SLOW = 3;
+}
+
+message AllowedCity {
+  string name = 1;
+  repeated string postal_code_patterns = 2;
+}
+
+message ConcurrentShoppers {
+  int32 min = 1;
+  int32 max = 2;
+  int32 default_value = 3; // Avoids the reserved/keyword feel of "default" in some generators
+}
+
+message RegionProfile {
+  string code = 1;
+  string name = 2;
+  string locale = 3;
+  string country_code = 4;
+  string core_city = 5;
+  repeated AllowedCity allowed_cities = 6;
+  ConcurrentShoppers concurrent_shoppers = 7;
+
+  // Explicit presence distinguishes an unset/null cap from 0, and supports an explicit 0 or positive int64.
+  optional int64 max_orders = 8;
+
+  int32 default_order_count = 9;
+  double existing_customer_ratio = 10;
+  DeliveryMode default_mode = 11;
+}
+
+message RegionProfileConfig {
+  string version = 1;
+  repeated RegionProfile profiles = 2;
+}
+
+message GetRegionProfileRequest {
+  string code = 1;
+}
+
+message GetRegionProfileResponse {
+  RegionProfile profile = 1;
+}
+
+message ListRegionProfilesRequest {
+  string version = 1; // Optional filter; empty returns active/default config
+}
+
+message ListRegionProfilesResponse {
+  RegionProfileConfig config = 1;
+}
+
+message UpsertRegionProfileRequest {
+  RegionProfile profile = 1;
+}
+
+message UpsertRegionProfileResponse {
+  RegionProfile profile = 1;
+}
+
+service RegionProfileService {
+  rpc GetRegionProfile(GetRegionProfileRequest) returns (GetRegionProfileResponse);
+  rpc ListRegionProfiles(ListRegionProfilesRequest) returns (ListRegionProfilesResponse);
+  rpc UpsertRegionProfile(UpsertRegionProfileRequest) returns (UpsertRegionProfileResponse);
+}

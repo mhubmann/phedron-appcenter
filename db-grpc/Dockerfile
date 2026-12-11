@@ -21,8 +21,9 @@ RUN mkdir -p ./app/generated && \
       -I./proto \
       --python_out=./app/generated \
       --grpc_python_out=./app/generated \
-      ./proto/phedron_db.proto && \
-    sed -i 's/^import phedron_db_pb2/from . import phedron_db_pb2/' ./app/generated/phedron_db_pb2_grpc.py && \
+      ./proto/region_profile.proto ./proto/phedron_db.proto && \
+    sed -i 's/^import region_profile_pb2/from . import region_profile_pb2/' ./app/generated/*.py && \
+    sed -i 's/^import phedron_db_pb2/from . import phedron_db_pb2/' ./app/generated/*.py && \
     touch ./app/generated/__init__.py && \
     mkdir -p /etc/phedron/certs /etc/phedron/config && \
     chown -R appuser:appgroup /app /etc/phedron/certs /etc/phedron/config

@@ -1,21 +1,29 @@
-name: Build and Push OCI Images to GHCR
+name: Build, Attest BOM & Push OCI Images
 
 on:
   push:
     branches:
       - main
+    tags:
+      - 'v*'
+  release:
+    types:
+      - published
   workflow_dispatch:
 
 env:
   REGISTRY: ghcr.io
 
-permissions:
-  contents: read
-  packages: write
+permissions: {}
 
 jobs:
   build-and-push:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
     strategy:
       fail-fast: false
       matrix:
@@ -34,6 +42,21 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Compute lowercase OCI image reference
+        id: image_ref
+        env:
+          REGISTRY: ${{ env.REGISTRY }}
+          REPOSITORY: ${{ github.repository }}
+          SERVICE: ${{ matrix.service }}
+        run: |
+          LOWER_REPO="$(printf '%s' "${REPOSITORY}" | tr '[:upper:]' '[:lower:]')"
+          echo "image=${REGISTRY}/${LOWER_REPO}-${SERVICE}" >> "$GITHUB_OUTPUT"
+
       - name: Set up QEMU
         uses: docker/setup-qemu-action@v3
 
@@ -47,16 +70,19 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Compute lowercase image name and tags
+      - name: Compute image tags and OCI labels
         id: meta
         uses: docker/metadata-action@v5
         with:
-          images: ${{ env.REGISTRY }}/${{ github.repository }}-${{ matrix.service }}
+          images: ${{ steps.image_ref.outputs.image }}
           tags: |
-            type=raw,value=latest
+            type=raw,value=latest,enable=${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') }}
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
             type=sha,prefix=sha-,format=short
 
-      - name: Build and push ${{ matrix.service }} image
+      - name: Build and push ${{ matrix.service }} OCI image
+        id: build
         uses: docker/build-push-action@v6
         with:
           context: ${{ matrix.context }}
@@ -64,5 +90,137 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          provenance: mode=max
+          sbom: true
           cache-from: type=gha,scope=${{ matrix.service }}
           cache-to: type=gha,mode=max,scope=${{ matrix.service }}
+
+      - name: Generate container SBOM via Syft (CycloneDX JSON)
+        uses: anchore/sbom-action@v0
+        with:
+          image: ${{ steps.image_ref.outputs.image }}@${{ steps.build.outputs.digest }}
+          format: cyclonedx-json
+          output-file: syft-${{ matrix.service }}.cdx.json
+
+      - name: Enrich CycloneDX 1.6 SBOM + AI-BOM for ${{ matrix.service }}
+        env:
+          SERVICE: ${{ matrix.service }}
+          IMAGE_REF: ${{ steps.image_ref.outputs.image }}
+          IMAGE_DIGEST: ${{ steps.build.outputs.digest }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          python3 .github/scripts/generate_bom.py enrich-service \
+            --service "${SERVICE}" \
+            --input-sbom "syft-${SERVICE}.cdx.json" \
+            --image-ref "${IMAGE_REF}" \
+            --image-digest "${IMAGE_DIGEST}" \
+            --commit-sha "${COMMIT_SHA}" \
+            --repo-root . \
+            --output "bom-${SERVICE}.json"
+
+      - name: Attest unified SBOM + AI-BOM to ${{ matrix.service }} image
+        uses: actions/attest-sbom@v2
+        with:
+          subject-name: ${{ steps.image_ref.outputs.image }}
+          subject-digest: ${{ steps.build.outputs.digest }}
+          sbom-path: bom-${{ matrix.service }}.json
+          push-to-registry: true
+
+      - name: Attest SLSA build provenance to ${{ matrix.service }} image
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-name: ${{ steps.image_ref.outputs.image }}
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true
+
+      - name: Upload service BOM fragment
+        uses: actions/upload-artifact@v4
+        with:
+          name: service-bom-${{ matrix.service }}
+          path: bom-${{ matrix.service }}.json
+          retention-days: 90
+
+  finalize-bom-release:
+    needs: build-and-push
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Download per-service BOM fragments
+        uses: actions/download-artifact@v4
+        with:
+          pattern: service-bom-*
+          merge-multiple: true
+          path: ./bom-fragments
+
+      - name: Resolve release or build version label
+        id: rel
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          REF_NAME: ${{ github.ref_name }}
+          REF_FULL: ${{ github.ref }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          if [ "${EVENT_NAME}" = "release" ] && [ -n "${RELEASE_TAG}" ]; then
+            VERSION="${RELEASE_TAG}"
+            IS_RELEASE="true"
+          elif printf '%s' "${REF_FULL}" | grep -q '^refs/tags/v'; then
+            VERSION="${REF_NAME}"
+            IS_RELEASE="true"
+          else
+            VERSION="sha-$(printf '%s' "${COMMIT_SHA}" | cut -c1-7)"
+            IS_RELEASE="false"
+          fi
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "is_release=${IS_RELEASE}" >> "$GITHUB_OUTPUT"
+
+      - name: Merge unified CycloneDX 1.6 bom.json (SBOM + AI-BOM)
+        env:
+          VERSION_LABEL: ${{ steps.rel.outputs.version }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          python3 .github/scripts/generate_bom.py merge \
+            --inputs bom-fragments/bom-backend.json bom-fragments/bom-db-grpc.json bom-fragments/bom-frontend.json \
+            --version "${VERSION_LABEL}" \
+            --commit-sha "${COMMIT_SHA}" \
+            --repo-root . \
+            --output bom.json
+          sha256sum bom.json > bom.json.sha256
+
+      - name: Upload unified bom.json workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: phedron-bom-${{ steps.rel.outputs.version }}
+          path: |
+            bom.json
+            bom.json.sha256
+          retention-days: 365
+
+      - name: Upload immutable bom.json asset to GitHub Release
+        if: steps.rel.outputs.is_release == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.rel.outputs.version }}
+        run: |
+          if ! gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
+            gh release create "${RELEASE_TAG}" --verify-tag --generate-notes
+          fi
+
+          EXISTING_ASSETS="$(gh release view "${RELEASE_TAG}" --json assets --jq '.assets[].name')"
+          if printf '%s\n' "${EXISTING_ASSETS}" | grep -qxE 'bom\.json(\.sha256)?'; then
+            echo "::error::Immutable release asset bom.json already exists on release ${RELEASE_TAG}; refusing to overwrite."
+            exit 1
+          fi
+
+          gh release upload "${RELEASE_TAG}" bom.json bom.json.sha256

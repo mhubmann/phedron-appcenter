@@ -1,5 +1,6 @@
 import asyncio
 import json
+import re
 import signal
 from datetime import datetime
 from pathlib import Path
@@ -8,8 +9,36 @@ import asyncpg
 import grpc
 from grpc_health.v1 import health, health_pb2, health_pb2_grpc
 from .config import Settings, get_settings
-from .generated import phedron_db_pb2, phedron_db_pb2_grpc
-from .profile_sync import ProfileSyncManager
+from .generated import (
+    phedron_db_pb2,
+    phedron_db_pb2_grpc,
+    region_profile_pb2,
+    region_profile_pb2_grpc,
+)
+from .profile_sync import ProfileSyncManager, RegionProfileConfig
+
+
+_CUSTOMER_NO_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+
+_CUSTOMER_TYPE_TO_PROTO = {
+    "PRIVATE": phedron_db_pb2.PRIVATE,
+    "BUSINESS": phedron_db_pb2.BUSINESS,
+    "GOVERNMENTAL": phedron_db_pb2.GOVERNMENTAL,
+}
+_PROTO_TO_CUSTOMER_TYPE = {v: k for k, v in _CUSTOMER_TYPE_TO_PROTO.items()}
+
+_CLASSIFICATION_TO_PROTO = {
+    "AX": phedron_db_pb2.AX,
+    "AY": phedron_db_pb2.AY,
+    "AZ": phedron_db_pb2.AZ,
+    "BX": phedron_db_pb2.BX,
+    "BY": phedron_db_pb2.BY,
+    "BZ": phedron_db_pb2.BZ,
+    "CX": phedron_db_pb2.CX,
+    "CY": phedron_db_pb2.CY,
+    "CZ": phedron_db_pb2.CZ,
+}
+_PROTO_TO_CLASSIFICATION = {v: k for k, v in _CLASSIFICATION_TO_PROTO.items()}
 
 
 async def _init_asyncpg_connection(conn: asyncpg.Connection) -> None:
@@ -21,7 +50,55 @@ async def _init_asyncpg_connection(conn: asyncpg.Connection) -> None:
     )
 
 
+_DELIVERY_MODE_TO_PROTO = {
+    "normal": region_profile_pb2.DELIVERY_MODE_NORMAL,
+    "fast": region_profile_pb2.DELIVERY_MODE_FAST,
+    "slow": region_profile_pb2.DELIVERY_MODE_SLOW,
+}
+_PROTO_TO_DELIVERY_MODE = {
+    region_profile_pb2.DELIVERY_MODE_NORMAL: "normal",
+    region_profile_pb2.DELIVERY_MODE_FAST: "fast",
+    region_profile_pb2.DELIVERY_MODE_SLOW: "slow",
+}
+
+
+def _normalize_allowed_cities(row: asyncpg.Record) -> list[region_profile_pb2.AllowedCity]:
+    fallback_patterns = list(row["postal_code_patterns"] or [])
+    raw_cities = list(row["allowed_cities"] or [])
+    result: list[region_profile_pb2.AllowedCity] = []
+    for entry in raw_cities:
+        if isinstance(entry, dict):
+            name = str(entry.get("name") or row["default_city"])
+            patterns = list(entry.get("postal_code_patterns") or fallback_patterns)
+        else:
+            name = str(entry)
+            patterns = list(fallback_patterns)
+        result.append(
+            region_profile_pb2.AllowedCity(
+                name=name,
+                postal_code_patterns=patterns,
+            )
+        )
+    if not result:
+        result.append(
+            region_profile_pb2.AllowedCity(
+                name=row["default_city"],
+                postal_code_patterns=fallback_patterns,
+            )
+        )
+    return result
+
+
 def _to_area_profile_msg(row: asyncpg.Record) -> phedron_db_pb2.AreaProfileMessage:
+    city_msgs = _normalize_allowed_cities(row)
+    seen_pat: set[str] = set()
+    flattened_patterns: list[str] = []
+    for cm in city_msgs:
+        for pat in cm.postal_code_patterns:
+            if pat not in seen_pat:
+                seen_pat.add(pat)
+                flattened_patterns.append(pat)
+
     return phedron_db_pb2.AreaProfileMessage(
         id=row["id"],
         code=row["code"],
@@ -29,8 +106,8 @@ def _to_area_profile_msg(row: asyncpg.Record) -> phedron_db_pb2.AreaProfileMessa
         locale=row["locale"],
         country_code=row["country_code"],
         default_city=row["default_city"],
-        allowed_cities=list(row["allowed_cities"] or []),
-        postal_code_patterns=list(row["postal_code_patterns"] or []),
+        allowed_cities=city_msgs,
+        postal_code_patterns=flattened_patterns,
         default_order_count=row["default_order_count"],
         has_max_orders=row["max_orders"] is not None,
         max_orders=int(row["max_orders"]) if row["max_orders"] is not None else 0,
@@ -40,6 +117,30 @@ def _to_area_profile_msg(row: asyncpg.Record) -> phedron_db_pb2.AreaProfileMessa
         max_concurrency=row["max_concurrency"],
         default_concurrency=row["default_concurrency"],
     )
+
+
+def _to_contract_region_profile_msg(row: asyncpg.Record) -> region_profile_pb2.RegionProfile:
+    kwargs: dict[str, object] = {
+        "code": row["code"],
+        "name": row["name"],
+        "locale": row["locale"],
+        "country_code": row["country_code"],
+        "core_city": row["default_city"],
+        "allowed_cities": _normalize_allowed_cities(row),
+        "concurrent_shoppers": region_profile_pb2.ConcurrentShoppers(
+            min=row["min_concurrency"],
+            max=row["max_concurrency"],
+            default_value=row["default_concurrency"],
+        ),
+        "default_order_count": row["default_order_count"],
+        "existing_customer_ratio": float(row["existing_customer_ratio"]),
+        "default_mode": _DELIVERY_MODE_TO_PROTO.get(
+            row["default_mode"], region_profile_pb2.DELIVERY_MODE_NORMAL
+        ),
+    }
+    if row["max_orders"] is not None:
+        kwargs["max_orders"] = int(row["max_orders"])
+    return region_profile_pb2.RegionProfile(**kwargs)
 
 
 def _to_business_profile_msg(row: asyncpg.Record) -> phedron_db_pb2.BusinessProfileMessage:
@@ -54,24 +155,67 @@ def _to_business_profile_msg(row: asyncpg.Record) -> phedron_db_pb2.BusinessProf
     )
 
 
-def _to_customer_msg(row: asyncpg.Record) -> phedron_db_pb2.CustomerMessage:
+def _to_customer_address_msg(row: asyncpg.Record) -> phedron_db_pb2.CustomerAddressMessage:
+    has_geo = row["latitude"] is not None and row["longitude"] is not None
+    return phedron_db_pb2.CustomerAddressMessage(
+        id=row["id"],
+        first_name=row["first_name"],
+        last_name=row["last_name"] or "",
+        street=row["street"],
+        house_no=row["house_no"],
+        postal_code=row["postal_code"],
+        place_name=row["place_name"],
+        country=row["country"],
+        has_geo_location=has_geo,
+        geo_location=phedron_db_pb2.GeoLocationMessage(
+            latitude=float(row["latitude"]) if has_geo else 0.0,
+            longitude=float(row["longitude"]) if has_geo else 0.0,
+        ),
+        address_detail=row["address_detail"] or "",
+        instructions=row["instructions"] or "",
+    )
+
+
+def _to_customer_msg(
+    row: asyncpg.Record, address_rows: list[asyncpg.Record]
+) -> phedron_db_pb2.CustomerMessage:
     created = row["created_at"]
     created_iso = created.isoformat() if hasattr(created, "isoformat") else str(created)
     return phedron_db_pb2.CustomerMessage(
         id=row["id"],
-        external_customer_no=row["external_customer_no"],
-        first_name=row["first_name"],
-        last_name=row["last_name"],
-        email=row["email"],
-        phone=row["phone"],
-        street=row["street"],
-        house_number=row["house_number"],
-        postal_code=row["postal_code"],
-        city=row["city"],
-        country_code=row["country_code"],
+        customer_no=row["customer_no"],
+        customer_type=_CUSTOMER_TYPE_TO_PROTO.get(
+            row["customer_type"], phedron_db_pb2.PRIVATE
+        ),
+        customer_classification=_CLASSIFICATION_TO_PROTO.get(
+            row["customer_classification"], phedron_db_pb2.BX
+        ),
+        region_profile=list(row["region_profiles"] or []),
+        customer_addresses=[_to_customer_address_msg(addr) for addr in address_rows],
         area_profile_id=row["area_profile_id"],
+        email=row["email"] or "",
+        phone=row["phone"] or "",
         created_at=created_iso,
     )
+
+
+async def _fetch_addresses_map(
+    conn: asyncpg.Connection, customer_ids: list[int]
+) -> dict[int, list[asyncpg.Record]]:
+    if not customer_ids:
+        return {}
+    rows = await conn.fetch(
+        """
+        SELECT * FROM customer_addresses
+        WHERE customer_id = ANY($1::bigint[])
+        ORDER BY id ASC
+        """,
+        customer_ids,
+    )
+    grouped: dict[int, list[asyncpg.Record]] = {}
+    for row in rows:
+        grouped.setdefault(int(row["customer_id"]), []).append(row)
+    return grouped
 
 
 def _to_simulation_run_msg(row: asyncpg.Record) -> phedron_db_pb2.SimulationRunMessage:
@@ -230,9 +374,29 @@ class PhedronDatabaseServicer(phedron_db_pb2_grpc.PhedronDatabaseServiceServicer
                     "SELECT * FROM customers ORDER BY created_at DESC LIMIT $1",
                     limit,
                 )
+            addr_map = await _fetch_addresses_map(conn, [int(r["id"]) for r in rows])
         return phedron_db_pb2.ListCustomersResponse(
-            customers=[_to_customer_msg(row) for row in rows]
+            customers=[_to_customer_msg(row, addr_map.get(int(row["id"]), [])) for row in rows]
         )
+
+    async def GetCustomerByNo(self, request, context):
+        if not _CUSTOMER_NO_RE.match(request.customer_no):
+            await context.abort(
+                grpc.StatusCode.INVALID_ARGUMENT,
+                "customer_no must match ^[A-Za-z0-9_-]{1,64}$",
+            )
+        async with self._pool.acquire() as conn:
+            row = await conn.fetchrow(
+                "SELECT * FROM customers WHERE customer_no = $1",
+                request.customer_no,
+            )
+            if row is None:
+                await context.abort(
+                    grpc.StatusCode.NOT_FOUND,
+                    f"Customer '{request.customer_no}' not found",
+                )
+            addr_map = await _fetch_addresses_map(conn, [int(row["id"])])
+        return _to_customer_msg(row, addr_map.get(int(row["id"]), []))
 
     async def PickEligibleCustomers(self, request, context):
         limit = max(1, min(100, request.limit or 25))
@@ -240,10 +404,15 @@ class PhedronDatabaseServicer(phedron_db_pb2_grpc.PhedronDatabaseServiceServicer
         async with self._pool.acquire() as conn:
             rows = await conn.fetch(
                 """
-                SELECT * FROM customers
-                WHERE area_profile_id = $1
-                  AND country_code = $2
-                  AND city = ANY($3::text[])
+                SELECT c.* FROM customers c
+                WHERE c.area_profile_id = $1
+                  AND EXISTS (
+                      SELECT 1
+                      FROM customer_addresses a
+                      WHERE a.customer_id = c.id
+                        AND UPPER(a.country) = UPPER($2)
+                        AND a.place_name = ANY($3::text[])
+                  )
                 ORDER BY RANDOM()
                 LIMIT $4
                 """,
@@ -252,33 +421,118 @@ class PhedronDatabaseServicer(phedron_db_pb2_grpc.PhedronDatabaseServiceServicer
                 allowed_cities,
                 limit,
             )
+            addr_map = await _fetch_addresses_map(conn, [int(r["id"]) for r in rows])
         return phedron_db_pb2.ListCustomersResponse(
-            customers=[_to_customer_msg(row) for row in rows]
+            customers=[_to_customer_msg(row, addr_map.get(int(row["id"]), [])) for row in rows]
         )
 
     async def CreateCustomer(self, request, context):
-        async with self._pool.acquire() as conn:
-            row = await conn.fetchrow(
-                """
-                INSERT INTO customers (
-                    external_customer_no, first_name, last_name, email, phone,
-                    street, house_number, postal_code, city, country_code, area_profile_id
-                ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
-                RETURNING *
-                """,
-                request.external_customer_no,
-                request.first_name,
-                request.last_name,
-                request.email,
-                request.phone,
-                request.street,
-                request.house_number,
-                request.postal_code,
-                request.city,
-                request.country_code,
-                request.area_profile_id,
+        if not _CUSTOMER_NO_RE.match(request.customer_no):
+            await context.abort(
+                grpc.StatusCode.INVALID_ARGUMENT,
+                "customerNo must be 1..64 characters matching ^[A-Za-z0-9_-]+$",
             )
-        return _to_customer_msg(row)
+        customer_type = _PROTO_TO_CUSTOMER_TYPE.get(request.customer_type)
+        if customer_type is None:
+            await context.abort(
+                grpc.StatusCode.INVALID_ARGUMENT,
+                "customerType must be one of PRIVATE, BUSINESS, GOVERNMENTAL",
+            )
+        classification = _PROTO_TO_CLASSIFICATION.get(request.customer_classification)
+        if classification is None:
+            await context.abort(
+                grpc.StatusCode.INVALID_ARGUMENT,
+                "customerClassification must be one of AX..CZ",
+            )
+
+        region_profiles = [rp.strip() for rp in request.region_profile if rp.strip()]
+        for addr in request.customer_addresses:
+            if addr.has_geo_location:
+                lat = float(addr.geo_location.latitude)
+                lon = float(addr.geo_location.longitude)
+                if not (-90.0 <= lat <= 90.0) or not (-180.0 <= lon <= 180.0):
+                    await context.abort(
+                        grpc.StatusCode.INVALID_ARGUMENT,
+                        "geoLocation latitude (-90..90) or longitude (-180..180) out of range",
+                    )
+
+        async with self._pool.acquire() as conn:
+            area_profile_id: int | None = (
+                request.area_profile_id if request.has_area_profile_id and request.area_profile_id > 0 else None
+            )
+            if area_profile_id is None and region_profiles:
+                area_profile_id = await conn.fetchval(
+                    """
+                    SELECT id FROM area_profiles
+                    WHERE LOWER(code) = LOWER($1) OR LOWER(name) = LOWER($1)
+                    LIMIT 1
+                    """,
+                    region_profiles[0],
+                )
+            if area_profile_id is None:
+                area_profile_id = await conn.fetchval(
+                    "SELECT id FROM area_profiles ORDER BY id ASC LIMIT 1"
+                )
+            if area_profile_id is None:
+                await context.abort(
+                    grpc.StatusCode.FAILED_PRECONDITION,
+                    "No area profile available to anchor customer record",
+                )
+
+            try:
+                async with conn.transaction():
+                    cust_row = await conn.fetchrow(
+                        """
+                        INSERT INTO customers (
+                            customer_no, customer_type, customer_classification,
+                            region_profiles, area_profile_id, email, phone
+                        ) VALUES ($1, $2, $3, $4::jsonb, $5, $6, $7)
+                        RETURNING *
+                        """,
+                        request.customer_no,
+                        customer_type,
+                        classification,
+                        region_profiles,
+                        area_profile_id,
+                        request.email or "",
+                        request.phone or "",
+                    )
+                    addr_rows: list[asyncpg.Record] = []
+                    for addr in request.customer_addresses:
+                        lat_val = float(addr.geo_location.latitude) if addr.has_geo_location else None
+                        lon_val = float(addr.geo_location.longitude) if addr.has_geo_location else None
+                        addr_row = await conn.fetchrow(
+                            """
+                            INSERT INTO customer_addresses (
+                                customer_id, first_name, last_name, street, house_no,
+                                postal_code, place_name, country, latitude, longitude,
+                                address_detail, instructions
+                            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+                            RETURNING *
+                            """,
+                            cust_row["id"],
+                            addr.first_name[:100],
+                            (addr.last_name or "")[:100],
+                            addr.street[:150],
+                            addr.house_no[:20],
+                            addr.postal_code[:20],
+                            addr.place_name[:100],
+                            addr.country[:60],
+                            lat_val,
+                            lon_val,
+                            (addr.address_detail or "")[:255],
+                            (addr.instructions or "")[:255],
+                        )
+                        addr_rows.append(addr_row)
+            except asyncpg.UniqueViolationError:
+                await context.abort(
+                    grpc.StatusCode.ALREADY_EXISTS,
+                    f"A customer with customerNo '{request.customer_no}' already exists",
+                )
+            except (asyncpg.CheckViolationError, asyncpg.ForeignKeyViolationError) as exc:
+                await context.abort(grpc.StatusCode.INVALID_ARGUMENT, str(exc))
+
+        return _to_customer_msg(cust_row, addr_rows)
 
     async def CreateSimulationRun(self, request, context):
         bp_id = request.business_profile_id if request.has_business_profile_id else None
@@ -405,6 +659,141 @@ class PhedronDatabaseServicer(phedron_db_pb2_grpc.PhedronDatabaseServiceServicer
         )
 
 
+class RegionProfileContractServicer(region_profile_pb2_grpc.RegionProfileServiceServicer):
+    """Implements the regionprofile.v1.RegionProfileService gRPC contract."""
+
+    def __init__(self, pool: asyncpg.Pool, sync_manager: ProfileSyncManager) -> None:
+        self._pool = pool
+        self._sync_manager = sync_manager
+
+    async def GetRegionProfile(self, request, context):
+        await self._sync_manager.ensure_schema_and_sync(self._pool)
+        if not request.code.strip():
+            await context.abort(grpc.StatusCode.INVALID_ARGUMENT, "code is required")
+        async with self._pool.acquire() as conn:
+            row = await conn.fetchrow(
+                "SELECT * FROM area_profiles WHERE LOWER(code) = LOWER($1) LIMIT 1",
+                request.code.strip(),
+            )
+        if row is None:
+            await context.abort(
+                grpc.StatusCode.NOT_FOUND, f"RegionProfile '{request.code}' not found"
+            )
+        return region_profile_pb2.GetRegionProfileResponse(
+            profile=_to_contract_region_profile_msg(row)
+        )
+
+    async def ListRegionProfiles(self, request, context):
+        await self._sync_manager.ensure_schema_and_sync(self._pool)
+        version_filter = request.version.strip()
+        async with self._pool.acquire() as conn:
+            if version_filter:
+                rows = await conn.fetch(
+                    "SELECT * FROM area_profiles WHERE config_version = $1 ORDER BY id ASC",
+                    version_filter,
+                )
+            else:
+                rows = await conn.fetch("SELECT * FROM area_profiles ORDER BY id ASC")
+        active_version = version_filter or (
+            str(rows[0].get("config_version") or "1.0") if rows else "1.0"
+        )
+        return region_profile_pb2.ListRegionProfilesResponse(
+            config=region_profile_pb2.RegionProfileConfig(
+                version=active_version,
+                profiles=[_to_contract_region_profile_msg(row) for row in rows],
+            )
+        )
+
+    async def UpsertRegionProfile(self, request, context):
+        p = request.profile
+        mode_str = _PROTO_TO_DELIVERY_MODE.get(p.default_mode, "normal")
+        has_max_orders = p.HasField("max_orders")
+        raw_payload = {
+            "config_version": "1.0",
+            "code": p.code,
+            "name": p.name,
+            "locale": p.locale,
+            "country_code": p.country_code,
+            "core_city": p.core_city,
+            "allowed_cities": [
+                {
+                    "name": c.name,
+                    "postal_code_patterns": list(c.postal_code_patterns),
+                }
+                for c in p.allowed_cities
+            ],
+            "concurrent_shoppers": {
+                "min": p.concurrent_shoppers.min if p.HasField("concurrent_shoppers") else 1,
+                "max": p.concurrent_shoppers.max if p.HasField("concurrent_shoppers") else 10,
+                "default_value": (
+                    p.concurrent_shoppers.default_value
+                    if p.HasField("concurrent_shoppers")
+                    else 5
+                ),
+            },
+            "max_orders": int(p.max_orders) if has_max_orders else None,
+            "default_order_count": p.default_order_count,
+            "existing_customer_ratio": p.existing_customer_ratio,
+            "default_mode": mode_str,
+        }
+        try:
+            validated = RegionProfileConfig.model_validate(raw_payload)
+        except Exception as exc:
+            await context.abort(grpc.StatusCode.INVALID_ARGUMENT, str(exc))
+
+        allowed_cities_json = [c.model_dump() for c in validated.allowed_cities]
+        async with self._pool.acquire() as conn:
+            row = await conn.fetchrow(
+                """
+                INSERT INTO area_profiles (
+                    config_version, code, name, locale, country_code, default_city,
+                    allowed_cities, postal_code_patterns, default_order_count,
+                    max_orders, existing_customer_ratio, default_mode,
+                    min_concurrency, max_concurrency, default_concurrency
+                ) VALUES (
+                    $1, $2, $3, $4, $5, $6,
+                    $7::jsonb, $8::jsonb, $9,
+                    $10, $11, $12,
+                    $13, $14, $15
+                )
+                ON CONFLICT (code) DO UPDATE SET
+                    config_version = EXCLUDED.config_version,
+                    name = EXCLUDED.name,
+                    locale = EXCLUDED.locale,
+                    country_code = EXCLUDED.country_code,
+                    default_city = EXCLUDED.default_city,
+                    allowed_cities = EXCLUDED.allowed_cities,
+                    postal_code_patterns = EXCLUDED.postal_code_patterns,
+                    default_order_count = EXCLUDED.default_order_count,
+                    max_orders = EXCLUDED.max_orders,
+                    existing_customer_ratio = EXCLUDED.existing_customer_ratio,
+                    default_mode = EXCLUDED.default_mode,
+                    min_concurrency = EXCLUDED.min_concurrency,
+                    max_concurrency = EXCLUDED.max_concurrency,
+                    default_concurrency = EXCLUDED.default_concurrency
+                RETURNING *
+                """,
+                validated.config_version,
+                validated.code,
+                validated.name,
+                validated.locale,
+                validated.country_code,
+                validated.core_city,
+                allowed_cities_json,
+                validated.postal_code_patterns,
+                validated.default_order_count,
+                validated.max_orders,
+                validated.existing_customer_ratio,
+                validated.default_mode,
+                validated.concurrent_shoppers.min,
+                validated.concurrent_shoppers.max,
+                validated.concurrent_shoppers.default_value,
+            )
+        return region_profile_pb2.UpsertRegionProfileResponse(
+            profile=_to_contract_region_profile_msg(row)
+        )
+
+
 def _build_server_credentials(settings: Settings) -> grpc.ServerCredentials:
     cert = Path(settings.DB_GRPC_TLS_CERT_FILE).read_bytes()
     key = Path(settings.DB_GRPC_TLS_KEY_FILE).read_bytes()
@@ -440,6 +829,9 @@ async def serve() -> None:
 
     servicer = PhedronDatabaseServicer(pool, sync_manager)
     phedron_db_pb2_grpc.add_PhedronDatabaseServiceServicer_to_server(servicer, server)
+
+    region_servicer = RegionProfileContractServicer(pool, sync_manager)
+    region_profile_pb2_grpc.add_RegionProfileServiceServicer_to_server(region_servicer, server)
 
     health_servicer = health.aio.HealthServicer()
     health_pb2_grpc.add_HealthServicer_to_server(health_servicer, server)

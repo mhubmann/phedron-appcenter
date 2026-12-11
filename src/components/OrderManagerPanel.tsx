@@ -1,7 +1,13 @@
-import React, { useEffect, useState } from 'react';
-import { AlertCircle, ChevronDown, ChevronUp, Play, Square } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { AlertCircle, ChevronDown, ChevronUp, Play, Search, Square } from 'lucide-react';
 import { apiClient, ApiError } from '../api/client';
 import type { AreaProfile, BusinessProfile, SimulationMode, SimulationRun } from '../types/api';
+import {
+  getCityCount,
+  getCountryDisplayName,
+  getPostalPatternCount,
+  groupProfilesByCountry,
+} from '../utils/regions';
 
 interface OrderManagerPanelProps {
   areaProfiles: AreaProfile[];
@@ -12,6 +18,8 @@ interface OrderManagerPanelProps {
   canCallApi: boolean;
 }
 
+const CITY_PREVIEW_LIMIT = 40;
+
 export const OrderManagerPanel: React.FC<OrderManagerPanelProps> = ({
   areaProfiles,
   businessProfiles,
@@ -20,11 +28,12 @@ export const OrderManagerPanel: React.FC<OrderManagerPanelProps> = ({
   onRunUpdated,
   canCallApi,
 }) => {
+  const [countryFilter, setCountryFilter] = useState<string>('ALL');
   const [selectedProfileId, setSelectedProfileId] = useState<number>(areaProfiles[0]?.id ?? 1);
   const [selectedBusinessId, setSelectedBusinessId] = useState<number>(businessProfiles[0]?.id ?? 1);
   const [targetOrders, setTargetOrders] = useState<number>(areaProfiles[0]?.default_order_count ?? 25);
   const [existingCustomerPct, setExistingCustomerPct] = useState<number>(
-    Math.round((areaProfiles[0]?.existing_customer_ratio ?? 0.4) * 100)
+    Math.round((areaProfiles[0]?.existing_customer_ratio ?? 0.92) * 100)
   );
   const [concurrency, setConcurrency] = useState<number>(
     areaProfiles[0]?.default_concurrency ?? 5
@@ -35,18 +44,36 @@ export const OrderManagerPanel: React.FC<OrderManagerPanelProps> = ({
   const [cancelling, setCancelling] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [showContractSpec, setShowContractSpec] = useState(false);
+  const [showCoverageBrowser, setShowCoverageBrowser] = useState(false);
+  const [coverageQuery, setCoverageQuery] = useState('');
+  const [showAllCities, setShowAllCities] = useState(false);
+
+  const countryGroups = useMemo(() => groupProfilesByCountry(areaProfiles), [areaProfiles]);
+
+  const visibleCountryGroups = useMemo(() => {
+    if (countryFilter === 'ALL') return countryGroups;
+    return countryGroups.filter((group) => group.countryCode === countryFilter);
+  }, [countryGroups, countryFilter]);
+
+  const applyProfileDefaults = (profile: AreaProfile) => {
+    const cappedDefault =
+      profile.max_orders !== null
+        ? Math.min(profile.default_order_count, profile.max_orders)
+        : profile.default_order_count;
+    setTargetOrders(profile.max_orders === 0 ? 0 : Math.max(1, cappedDefault));
+    setExistingCustomerPct(Math.round(profile.existing_customer_ratio * 100));
+    setConcurrency(
+      Math.min(profile.max_concurrency, Math.max(profile.min_concurrency, profile.default_concurrency))
+    );
+    setMode(profile.default_mode);
+  };
 
   // Sync defaults when region profiles load
   useEffect(() => {
     if (areaProfiles.length > 0 && !areaProfiles.some((p) => p.id === selectedProfileId)) {
       const first = areaProfiles[0];
       setSelectedProfileId(first.id);
-      setTargetOrders(first.default_order_count);
-      setExistingCustomerPct(Math.round(first.existing_customer_ratio * 100));
-      setConcurrency(
-        Math.min(first.max_concurrency, Math.max(first.min_concurrency, first.default_concurrency))
-      );
-      setMode(first.default_mode);
+      applyProfileDefaults(first);
     }
   }, [areaProfiles, selectedProfileId]);
 
@@ -77,20 +104,28 @@ export const OrderManagerPanel: React.FC<OrderManagerPanelProps> = ({
     return () => window.clearInterval(timer);
   }, [activeRun, onRunUpdated]);
 
+  const handleCountryFilterChange = (nextCountry: string) => {
+    setCountryFilter(nextCountry);
+    setCoverageQuery('');
+    setShowAllCities(false);
+    if (nextCountry === 'ALL') return;
+    const current = areaProfiles.find((p) => p.id === selectedProfileId);
+    if (!current || current.country_code.toUpperCase() !== nextCountry) {
+      const match = areaProfiles.find((p) => p.country_code.toUpperCase() === nextCountry);
+      if (match) {
+        setSelectedProfileId(match.id);
+        applyProfileDefaults(match);
+      }
+    }
+  };
+
   const handleProfileChange = (profileId: number) => {
     setSelectedProfileId(profileId);
+    setCoverageQuery('');
+    setShowAllCities(false);
     const profile = areaProfiles.find((p) => p.id === profileId);
     if (profile) {
-      const cappedDefault =
-        profile.max_orders !== null
-          ? Math.min(profile.default_order_count, profile.max_orders)
-          : profile.default_order_count;
-      setTargetOrders(Math.max(1, cappedDefault));
-      setExistingCustomerPct(Math.round(profile.existing_customer_ratio * 100));
-      setConcurrency(
-        Math.min(profile.max_concurrency, Math.max(profile.min_concurrency, profile.default_concurrency))
-      );
-      setMode(profile.default_mode);
+      applyProfileDefaults(profile);
     }
   };
 
@@ -102,10 +137,41 @@ export const OrderManagerPanel: React.FC<OrderManagerPanelProps> = ({
   const defaultConcurrency = selectedProfile?.default_concurrency ?? 5;
   const maxOrders = selectedProfile?.max_orders ?? null;
 
+  const filteredAllowedCities = useMemo(() => {
+    if (!selectedProfile) return [];
+    const cities =
+      selectedProfile.allowed_cities.length > 0
+        ? selectedProfile.allowed_cities
+        : [
+            {
+              name: selectedProfile.default_city,
+              postal_code_patterns: selectedProfile.postal_code_patterns,
+            },
+          ];
+    const q = coverageQuery.trim().toLowerCase();
+    if (!q) return cities;
+    return cities.filter(
+      (c) =>
+        c.name.toLowerCase().includes(q) ||
+        c.postal_code_patterns.some((pat) => pat.toLowerCase().includes(q))
+    );
+  }, [selectedProfile, coverageQuery]);
+
+  const displayedAllowedCities = useMemo(() => {
+    if (coverageQuery.trim() || showAllCities) return filteredAllowedCities;
+    return filteredAllowedCities.slice(0, CITY_PREVIEW_LIMIT);
+  }, [filteredAllowedCities, coverageQuery, showAllCities]);
+
   const handleStartSimulation = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMessage(null);
 
+    if (maxOrders === 0) {
+      setErrorMessage(
+        `${selectedProfile?.name ?? 'Selected region'} sets max_orders=0 (orders disabled).`
+      );
+      return;
+    }
     if (!Number.isFinite(targetOrders) || targetOrders < 1) {
       setErrorMessage('Number of Orders must be at least 1.');
       return;
@@ -154,9 +220,10 @@ export const OrderManagerPanel: React.FC<OrderManagerPanelProps> = ({
   const processedCount = activeRun
     ? activeRun.completed_orders + activeRun.failed_orders + activeRun.aborted_orders
     : 0;
-  const progressPct = activeRun && activeRun.target_orders > 0
-    ? Math.min(100, Math.round((processedCount / activeRun.target_orders) * 100))
-    : 0;
+  const progressPct =
+    activeRun && activeRun.target_orders > 0
+      ? Math.min(100, Math.round((processedCount / activeRun.target_orders) * 100))
+      : 0;
   const isRunning = activeRun?.status === 'running' || activeRun?.status === 'queued';
 
   return (
@@ -224,36 +291,155 @@ export const OrderManagerPanel: React.FC<OrderManagerPanelProps> = ({
           <div>
             <h2 className="text-base font-semibold text-slate-900">Run Parameters</h2>
             <p className="mt-1 text-xs text-slate-500">
-              Combine a JSON-backed Region Profile and Business Profile to bound customer locations, shopper concurrency, order limits, and basket composition.
+              Combine per-country JSON Region Profiles and Business Profiles to bound customer municipalities, shopper concurrency, order caps, and basket size.
             </p>
           </div>
 
-          <div className="space-y-1.5">
-            <label htmlFor="region-profile-select" className="block text-xs font-medium text-slate-700">
-              Region Profile
-            </label>
-            <select
-              id="region-profile-select"
-              value={selectedProfileId}
-              onChange={(e) => handleProfileChange(Number(e.target.value))}
-              disabled={areaProfiles.length === 0 || isRunning}
-              className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none disabled:bg-slate-100"
-            >
-              {areaProfiles.length === 0 ? (
-                <option value={1}>Connect backend to load region profiles</option>
-              ) : (
-                areaProfiles.map((profile) => (
-                  <option key={profile.id} value={profile.id}>
-                    {profile.name} ({profile.locale} · {profile.country_code})
-                  </option>
-                ))
-              )}
-            </select>
-            {selectedProfile && (
-              <p className="text-xs text-slate-500">
-                Core region: {selectedProfile.allowed_cities.join(', ') || selectedProfile.default_city} · Concurrency: {minConcurrency}–{maxConcurrency} (default {defaultConcurrency}) · Max orders: {maxOrders === null ? 'Unlimited' : maxOrders}
-              </p>
+          <div className="space-y-2.5">
+            {countryGroups.length > 1 && (
+              <div className="space-y-1.5">
+                <span className="block text-xs font-medium text-slate-700">Country</span>
+                <div className="flex flex-wrap gap-1 rounded-lg bg-slate-100 p-1">
+                  <button
+                    type="button"
+                    onClick={() => handleCountryFilterChange('ALL')}
+                    disabled={isRunning}
+                    className={`rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                      countryFilter === 'ALL'
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    All ({areaProfiles.length})
+                  </button>
+                  {countryGroups.map((group) => (
+                    <button
+                      key={group.countryCode}
+                      type="button"
+                      onClick={() => handleCountryFilterChange(group.countryCode)}
+                      disabled={isRunning}
+                      className={`rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                        countryFilter === group.countryCode
+                          ? 'bg-white text-slate-900 shadow-xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      {group.countryCode} · {group.countryName}
+                    </button>
+                  ))}
+                </div>
+              </div>
             )}
+
+            <div className="space-y-1.5">
+              <label htmlFor="region-profile-select" className="block text-xs font-medium text-slate-700">
+                Region Profile
+              </label>
+              <select
+                id="region-profile-select"
+                value={selectedProfileId}
+                onChange={(e) => handleProfileChange(Number(e.target.value))}
+                disabled={areaProfiles.length === 0 || isRunning}
+                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none disabled:bg-slate-100"
+              >
+                {areaProfiles.length === 0 ? (
+                  <option value={1}>Connect backend to load region profiles</option>
+                ) : (
+                  visibleCountryGroups.map((group) => (
+                    <optgroup
+                      key={group.countryCode}
+                      label={`${group.countryName} (${group.countryCode})`}
+                    >
+                      {group.profiles.map((profile) => (
+                        <option key={profile.id} value={profile.id}>
+                          {profile.name} ({profile.locale} · {getCityCount(profile)}{' '}
+                          {getCityCount(profile) === 1 ? 'city' : 'cities'})
+                        </option>
+                      ))}
+                    </optgroup>
+                  ))
+                )}
+              </select>
+
+              {selectedProfile && (
+                <div className="space-y-2 pt-0.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
+                    <span className="tabular-nums">
+                      {getCountryDisplayName(selectedProfile.country_code)} · Core:{' '}
+                      <strong className="font-medium text-slate-800">{selectedProfile.default_city}</strong> ·{' '}
+                      {getCityCount(selectedProfile)}{' '}
+                      {getCityCount(selectedProfile) === 1 ? 'city' : 'cities'} ·{' '}
+                      {getPostalPatternCount(selectedProfile)} postal patterns
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setShowCoverageBrowser((prev) => !prev)}
+                      className="inline-flex items-center gap-1 text-xs font-medium text-blue-600 hover:text-blue-800 whitespace-nowrap shrink-0"
+                    >
+                      {showCoverageBrowser ? 'Hide coverage' : 'Browse cities'}
+                      {showCoverageBrowser ? (
+                        <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
+                      ) : (
+                        <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+                      )}
+                    </button>
+                  </div>
+
+                  {showCoverageBrowser && (
+                    <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 space-y-2.5">
+                      <div className="relative">
+                        <Search
+                          className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-400"
+                          aria-hidden="true"
+                        />
+                        <input
+                          type="search"
+                          value={coverageQuery}
+                          onChange={(e) => setCoverageQuery(e.target.value)}
+                          placeholder={`Filter ${getCityCount(selectedProfile)} cities or postal patterns...`}
+                          className="w-full rounded-md border border-slate-300 bg-white py-1.5 pl-8 pr-3 text-xs text-slate-900 focus:border-blue-600 focus:outline-none"
+                        />
+                      </div>
+
+                      {displayedAllowedCities.length === 0 ? (
+                        <p className="py-2 text-center text-xs text-slate-500">
+                          No municipality or postal pattern matched &ldquo;{coverageQuery}&rdquo;.
+                        </p>
+                      ) : (
+                        <div className="max-h-52 overflow-y-auto divide-y divide-slate-200/70 rounded-md border border-slate-200 bg-white">
+                          {displayedAllowedCities.map((city) => (
+                            <div
+                              key={city.name}
+                              className="px-3 py-1.5 text-xs flex flex-col gap-0.5 sm:flex-row sm:items-baseline sm:justify-between sm:gap-3"
+                            >
+                              <span className="font-medium text-slate-900 shrink-0">{city.name}</span>
+                              <span className="font-mono text-[11px] text-slate-500 sm:text-right break-words">
+                                {city.postal_code_patterns.join(', ')}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+
+                      {!coverageQuery.trim() && filteredAllowedCities.length > CITY_PREVIEW_LIMIT && (
+                        <div className="flex items-center justify-between text-[11px] text-slate-500 tabular-nums">
+                          <span>
+                            Showing {displayedAllowedCities.length} of {filteredAllowedCities.length} municipalities
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setShowAllCities((prev) => !prev)}
+                            className="font-medium text-blue-600 hover:text-blue-800"
+                          >
+                            {showAllCities ? 'Show fewer' : `Show all ${filteredAllowedCities.length}`}
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
           </div>
 
           <div className="space-y-1.5">
@@ -278,7 +464,7 @@ export const OrderManagerPanel: React.FC<OrderManagerPanelProps> = ({
               )}
             </select>
             {selectedBusiness && (
-              <div className="rounded-lg border border-slate-100 bg-slate-50 px-3 py-2 text-xs text-slate-600 space-y-1">
+              <div className="border-t border-slate-100 pt-2 text-xs text-slate-600 space-y-1">
                 <div>
                   <span className="font-medium text-slate-700">Categories:</span>{' '}
                   {selectedBusiness.article_categories.join(', ')}
@@ -296,17 +482,21 @@ export const OrderManagerPanel: React.FC<OrderManagerPanelProps> = ({
                 Number of Orders
               </label>
               <span className="font-mono text-[11px] tabular-nums text-slate-500">
-                {maxOrders === null ? 'Min 1 · No cap' : `Min 1 · Max ${maxOrders}`}
+                {maxOrders === null
+                  ? 'Min 1 · No cap'
+                  : maxOrders === 0
+                    ? 'Max 0 (orders disabled)'
+                    : `Min 1 · Max ${maxOrders}`}
               </span>
             </div>
             <input
               id="target-orders-input"
               type="number"
-              min={1}
+              min={maxOrders === 0 ? 0 : 1}
               max={maxOrders ?? undefined}
               value={targetOrders}
               onChange={(e) => setTargetOrders(Number(e.target.value))}
-              disabled={isRunning}
+              disabled={isRunning || maxOrders === 0}
               className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-mono tabular-nums text-slate-900 focus:border-blue-600 focus:outline-none disabled:bg-slate-100"
             />
           </div>
@@ -352,7 +542,7 @@ export const OrderManagerPanel: React.FC<OrderManagerPanelProps> = ({
               type="range"
               min={0}
               max={100}
-              step={5}
+              step={1}
               value={existingCustomerPct}
               onChange={(e) => setExistingCustomerPct(Number(e.target.value))}
               disabled={isRunning}
@@ -361,31 +551,43 @@ export const OrderManagerPanel: React.FC<OrderManagerPanelProps> = ({
           </div>
 
           <div className="space-y-1.5">
-            <span className="block text-xs font-medium text-slate-700">Creation Mode</span>
-            <div className="grid grid-cols-2 gap-1 rounded-lg bg-slate-100 p-1">
+            <span className="block text-xs font-medium text-slate-700">Delivery Mode</span>
+            <div className="grid grid-cols-3 gap-1 rounded-lg bg-slate-100 p-1">
               <button
                 type="button"
                 onClick={() => setMode('fast')}
                 disabled={isRunning}
-                className={`rounded-md px-3 py-2 text-xs font-medium transition-colors whitespace-nowrap ${
+                className={`rounded-md px-2.5 py-2 text-xs font-medium transition-colors whitespace-nowrap ${
                   mode === 'fast'
                     ? 'bg-white text-slate-900 shadow-xs'
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                Fast (0s delay)
+                Fast (0s)
               </button>
               <button
                 type="button"
                 onClick={() => setMode('normal')}
                 disabled={isRunning}
-                className={`rounded-md px-3 py-2 text-xs font-medium transition-colors whitespace-nowrap ${
+                className={`rounded-md px-2.5 py-2 text-xs font-medium transition-colors whitespace-nowrap ${
                   mode === 'normal'
                     ? 'bg-white text-slate-900 shadow-xs'
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                Normal (2–12s think)
+                Normal (2–12s)
+              </button>
+              <button
+                type="button"
+                onClick={() => setMode('slow')}
+                disabled={isRunning}
+                className={`rounded-md px-2.5 py-2 text-xs font-medium transition-colors whitespace-nowrap ${
+                  mode === 'slow'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Slow (12–30s)
               </button>
             </div>
           </div>
@@ -393,7 +595,7 @@ export const OrderManagerPanel: React.FC<OrderManagerPanelProps> = ({
           <div className="flex items-center gap-3 pt-2">
             <button
               type="submit"
-              disabled={!canCallApi || submitting || isRunning || areaProfiles.length === 0}
+              disabled={!canCallApi || submitting || isRunning || areaProfiles.length === 0 || maxOrders === 0}
               className="inline-flex flex-1 items-center justify-center gap-2 rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-medium text-white hover:bg-blue-700 transition-colors disabled:cursor-not-allowed disabled:bg-slate-300 whitespace-nowrap"
             >
               <Play className="h-4 w-4" aria-hidden="true" />

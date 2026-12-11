@@ -54,7 +54,8 @@ class Settings(BaseSettings):
     OMS_REQUEST_TIMEOUT_SECONDS: float = 30.0
 
     # JSON Region & Business Profile Configs
-    REGION_PROFILES_FILE: str = "/etc/phedron/config/region-profiles.json"
+    REGION_PROFILES_FILE: str = "/etc/phedron/config/regions"
+    REGION_PROFILES_DIR: str = ""
     BUSINESS_PROFILES_FILE: str = "/etc/phedron/config/business-profiles.json"
 
     # Scheduler

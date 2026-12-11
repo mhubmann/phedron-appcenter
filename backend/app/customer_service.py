@@ -1,12 +1,88 @@
 import random
+import re
+import unicodedata
 import uuid
 from faker import Faker
 from .grpc_db_client import DBGrpcClient
-from .models import AreaProfileData, CustomerData
+from .models import (
+    AllowedCityData,
+    AreaProfileData,
+    CustomerAddressData,
+    CustomerData,
+    GeoLocationData,
+)
 from .profile_config import (
     generate_postal_code_from_patterns,
     postal_code_matches_patterns,
 )
+
+_CUSTOMER_TYPES = ("PRIVATE", "BUSINESS", "GOVERNMENTAL")
+_CUSTOMER_TYPE_WEIGHTS = (0.75, 0.20, 0.05)
+_CUSTOMER_CLASSIFICATIONS = ("AX", "AY", "AZ", "BX", "BY", "BZ", "CX", "CY", "CZ")
+
+_CITY_COORDINATES: dict[str, tuple[float, float]] = {
+    "madrid": (40.4168, -3.7038),
+    "london": (51.5074, -0.1278),
+    "vienna": (48.2082, 16.3738),
+    "ciudad de méxico": (19.4326, -99.1332),
+    "ciudad de mexico": (19.4326, -99.1332),
+    "mexico city": (19.4326, -99.1332),
+}
+
+_DELIVERY_INSTRUCTIONS = (
+    "Ring bell at the main entrance",
+    "Leave parcel with concierge if unattended",
+    "Call on arrival at loading bay",
+    "Side gate code 2480",
+    "",
+)
+
+
+def _ascii_slug(value: str) -> str:
+    decomposed = unicodedata.normalize("NFKD", value)
+    ascii_only = decomposed.encode("ascii", "ignore").decode("ascii").lower()
+    return re.sub(r"[^a-z0-9._-]", "", ascii_only) or "shopper"
+
+
+def _sample_geo_location(city: str, fallback_city: str = "") -> GeoLocationData | None:
+    center = _CITY_COORDINATES.get(city.strip().lower())
+    jitter_lat = 0.035
+    jitter_lon = 0.045
+    if center is None and fallback_city:
+        center = _CITY_COORDINATES.get(fallback_city.strip().lower())
+        jitter_lat = 0.11
+        jitter_lon = 0.13
+    if center is None:
+        return None
+    lat = round(center[0] + random.uniform(-jitter_lat, jitter_lat), 6)
+    lon = round(center[1] + random.uniform(-jitter_lon, jitter_lon), 6)
+    return GeoLocationData(latitude=lat, longitude=lon)
+
+
+def _resolved_city_entries(profile: AreaProfileData) -> list[AllowedCityData]:
+    if profile.allowed_cities:
+        return list(profile.allowed_cities)
+    return [
+        AllowedCityData(
+            name=profile.default_city,
+            postal_code_patterns=list(profile.postal_code_patterns or []),
+        )
+    ]
+
+
+def _address_matches_region(
+    addr: CustomerAddressData,
+    country_code: str,
+    city_map: dict[str, list[str]],
+    fallback_patterns: list[str],
+) -> bool:
+    if addr.country.strip().upper() != country_code.strip().upper():
+        return False
+    city_key = addr.place_name.strip().lower()
+    if city_map and city_key not in city_map:
+        return False
+    city_patterns = city_map.get(city_key) or fallback_patterns
+    return postal_code_matches_patterns(addr.postal_code, city_patterns)
 
 
 async def select_or_create_customer(
@@ -17,44 +93,79 @@ async def select_or_create_customer(
     """
     Returns (CustomerData, was_reused).
     Enforces strict core-region containment: both reused and newly generated customers
-    strictly belong to the region profile's allowed cities, country code, and postal code patterns.
-    All PostgreSQL lookups and inserts run over internal gRPC.
+    strictly belong to one of the region profile's AllowedCity entries and that city's
+    specific postal_code_patterns. All PostgreSQL lookups and inserts run over internal gRPC.
     """
-    allowed_cities = list(profile.allowed_cities or []) or [profile.default_city]
-    postal_patterns = list(profile.postal_code_patterns or [])
+    city_entries = _resolved_city_entries(profile)
+    allowed_city_names = [c.name for c in city_entries]
+    fallback_patterns = list(profile.postal_code_patterns or [])
+    city_pattern_map = {
+        c.name.strip().lower(): (list(c.postal_code_patterns) or fallback_patterns)
+        for c in city_entries
+    }
     reuse_requested = random.random() < existing_customer_ratio
 
     if reuse_requested:
         candidates = await db_client.pick_eligible_customers(
             area_profile_id=profile.id,
             country_code=profile.country_code,
-            allowed_cities=allowed_cities,
+            allowed_cities=allowed_city_names,
             limit=25,
         )
         for candidate in candidates:
-            if postal_code_matches_patterns(candidate.postal_code, postal_patterns):
+            if any(
+                _address_matches_region(
+                    addr, profile.country_code, city_pattern_map, fallback_patterns
+                )
+                for addr in candidate.customer_addresses
+            ):
                 return candidate, True
 
     faker = Faker(profile.locale)
-    first_name = faker.first_name()
-    last_name = faker.last_name()
-    external_customer_no = f"CUST-{profile.country_code}-{uuid.uuid4().hex[:10].upper()}"
-    chosen_city = random.choice(allowed_cities)
+    first_name = faker.first_name()[:100]
+    last_name = faker.last_name()[:100]
+    customer_no = f"CUST-{profile.country_code}-{uuid.uuid4().hex[:10].upper()}"
+    chosen_city_entry = random.choice(city_entries)
+    chosen_city = chosen_city_entry.name[:100]
+    chosen_city_patterns = list(chosen_city_entry.postal_code_patterns) or fallback_patterns
     chosen_postal = generate_postal_code_from_patterns(
-        postal_patterns, faker.postcode()
-    )[:32]
+        chosen_city_patterns, faker.postcode()
+    )[:20]
+    customer_type = random.choices(_CUSTOMER_TYPES, weights=_CUSTOMER_TYPE_WEIGHTS, k=1)[0]
+    classification = random.choice(_CUSTOMER_CLASSIFICATIONS)
 
-    customer = await db_client.create_customer(
-        external_customer_no=external_customer_no,
+    floor_num = random.randint(1, 6)
+    address_detail = (
+        f"Floor {floor_num}, Unit {random.choice(['A', 'B', 'C'])}"
+        if random.random() < 0.7
+        else None
+    )
+    instructions = random.choice(_DELIVERY_INSTRUCTIONS) or None
+
+    address = CustomerAddressData(
         first_name=first_name,
         last_name=last_name,
-        email=f"{first_name.lower()}.{last_name.lower()}.{uuid.uuid4().hex[:4]}@{faker.free_email_domain()}".replace(" ", ""),
-        phone=faker.phone_number()[:64],
-        street=faker.street_name()[:256],
-        house_number=str(faker.building_number())[:32],
+        street=faker.street_name()[:150],
+        house_no=str(faker.building_number())[:20],
         postal_code=chosen_postal,
-        city=chosen_city,
-        country_code=profile.country_code,
+        place_name=chosen_city,
+        country=profile.country_code[:60],
+        geo_location=_sample_geo_location(chosen_city, profile.default_city),
+        address_detail=address_detail,
+        instructions=instructions,
+    )
+
+    email = (
+        f"{_ascii_slug(first_name)}.{_ascii_slug(last_name)}.{uuid.uuid4().hex[:4]}@{faker.free_email_domain()}"
+    )
+    customer = await db_client.create_customer(
+        customer_no=customer_no,
+        customer_type=customer_type,
+        customer_classification=classification,
+        region_profile=[profile.code],
+        customer_addresses=[address],
         area_profile_id=profile.id,
+        email=email[:256],
+        phone=faker.phone_number()[:64],
     )
     return customer, False

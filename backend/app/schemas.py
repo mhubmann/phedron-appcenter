@@ -8,6 +8,13 @@ from .profile_config import compute_max_outlier_lines
 # ==============================================================================
 # Management API Schemas
 # ==============================================================================
+class AllowedCityOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    name: str
+    postal_code_patterns: list[str] = Field(default_factory=list)
+
+
 class AreaProfileOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -17,12 +24,12 @@ class AreaProfileOut(BaseModel):
     locale: str
     country_code: str
     default_city: str
-    allowed_cities: list[str] = Field(default_factory=list)
+    allowed_cities: list[AllowedCityOut] = Field(default_factory=list)
     postal_code_patterns: list[str] = Field(default_factory=list)
     default_order_count: int
     max_orders: int | None = None
     existing_customer_ratio: float
-    default_mode: Literal["fast", "normal"]
+    default_mode: Literal["fast", "normal", "slow"]
     min_concurrency: int
     max_concurrency: int
     default_concurrency: int
@@ -60,22 +67,49 @@ class ArticleOut(BaseModel):
     active: bool
 
 
-class CustomerOut(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
+CustomerTypeLiteral = Literal["PRIVATE", "BUSINESS", "GOVERNMENTAL"]
+CustomerClassificationLiteral = Literal[
+    "AX", "AY", "AZ", "BX", "BY", "BZ", "CX", "CY", "CZ"
+]
 
+
+class GeoLocationSchema(BaseModel):
+    latitude: float = Field(..., ge=-90.0, le=90.0)
+    longitude: float = Field(..., ge=-180.0, le=180.0)
+
+
+class CustomerAddressSchema(BaseModel):
+    firstName: str = Field(..., min_length=1, max_length=100)
+    lastName: str | None = Field(default=None, max_length=100)
+    street: str = Field(..., min_length=1, max_length=150)
+    houseNo: str = Field(..., min_length=1, max_length=20)
+    postalCode: str = Field(..., min_length=1, max_length=20)
+    placeName: str = Field(..., min_length=1, max_length=100)
+    country: str = Field(..., min_length=1, max_length=60)
+    geoLocation: GeoLocationSchema | None = None
+    addressDetail: str | None = Field(default=None, max_length=255)
+    instructions: str | None = Field(default=None, max_length=255)
+
+
+class CustomerCreateRequest(BaseModel):
+    customerNo: str = Field(..., min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_-]+$")
+    customerType: CustomerTypeLiteral
+    customerClassification: CustomerClassificationLiteral
+    regionProfile: list[str] | None = Field(default=None, min_length=1)
+    customerAddresses: list[CustomerAddressSchema] = Field(default_factory=list)
+
+
+class CustomerOut(BaseModel):
     id: int
-    external_customer_no: str
-    first_name: str
-    last_name: str
-    email: str
-    phone: str
-    street: str
-    house_number: str
-    postal_code: str
-    city: str
-    country_code: str
-    area_profile_id: int
-    created_at: datetime
+    customerNo: str = Field(..., min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_-]+$")
+    customerType: CustomerTypeLiteral
+    customerClassification: CustomerClassificationLiteral
+    regionProfile: list[str] | None = None
+    customerAddresses: list[CustomerAddressSchema] = Field(default_factory=list)
+    areaProfileId: int
+    email: str = ""
+    phone: str = ""
+    createdAt: datetime
 
 
 class SimulationStartRequest(BaseModel):
@@ -84,7 +118,7 @@ class SimulationStartRequest(BaseModel):
     target_orders: int = Field(..., ge=1)
     existing_customer_ratio: float = Field(..., ge=0.0, le=1.0)
     concurrency: int = Field(default=5, ge=1)
-    mode: Literal["fast", "normal"] = "normal"
+    mode: Literal["fast", "normal", "slow"] = "normal"
 
 
 class SimulationEventEntry(BaseModel):
@@ -105,7 +139,7 @@ class SimulationRunOut(BaseModel):
     area_profile_name: str | None = None
     business_profile_id: int | None = None
     business_profile_name: str | None = None
-    mode: Literal["fast", "normal"]
+    mode: Literal["fast", "normal", "slow"]
     concurrency: int
     existing_customer_ratio: float
     target_orders: int

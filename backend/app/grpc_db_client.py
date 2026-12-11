@@ -4,14 +4,51 @@ from typing import Any
 from uuid import UUID
 import grpc
 from .config import Settings
-from .generated import phedron_db_pb2, phedron_db_pb2_grpc
+from .generated import (
+    phedron_db_pb2,
+    phedron_db_pb2_grpc,
+    region_profile_pb2,
+    region_profile_pb2_grpc,
+)
 from .models import (
+    AllowedCityData,
     AreaProfileData,
     ArticleData,
     BusinessProfileData,
+    CustomerAddressData,
     CustomerData,
+    GeoLocationData,
     SimulationRunData,
 )
+
+
+class CustomerAlreadyExistsError(ValueError):
+    """Raised when creating a customer whose customerNo already exists (HTTP 409)."""
+
+
+class CustomerValidationError(ValueError):
+    """Raised when customer payload violates schema/domain rules (HTTP 400)."""
+
+
+_CUSTOMER_TYPE_TO_PROTO = {
+    "PRIVATE": phedron_db_pb2.PRIVATE,
+    "BUSINESS": phedron_db_pb2.BUSINESS,
+    "GOVERNMENTAL": phedron_db_pb2.GOVERNMENTAL,
+}
+_PROTO_TO_CUSTOMER_TYPE = {v: k for k, v in _CUSTOMER_TYPE_TO_PROTO.items()}
+
+_CLASSIFICATION_TO_PROTO = {
+    "AX": phedron_db_pb2.AX,
+    "AY": phedron_db_pb2.AY,
+    "AZ": phedron_db_pb2.AZ,
+    "BX": phedron_db_pb2.BX,
+    "BY": phedron_db_pb2.BY,
+    "BZ": phedron_db_pb2.BZ,
+    "CX": phedron_db_pb2.CX,
+    "CY": phedron_db_pb2.CY,
+    "CZ": phedron_db_pb2.CZ,
+}
+_PROTO_TO_CLASSIFICATION = {v: k for k, v in _CLASSIFICATION_TO_PROTO.items()}
 
 
 def _area_from_proto(msg: phedron_db_pb2.AreaProfileMessage) -> AreaProfileData:
@@ -22,7 +59,13 @@ def _area_from_proto(msg: phedron_db_pb2.AreaProfileMessage) -> AreaProfileData:
         locale=msg.locale,
         country_code=msg.country_code,
         default_city=msg.default_city,
-        allowed_cities=list(msg.allowed_cities),
+        allowed_cities=[
+            AllowedCityData(
+                name=city.name,
+                postal_code_patterns=list(city.postal_code_patterns),
+            )
+            for city in msg.allowed_cities
+        ],
         postal_code_patterns=list(msg.postal_code_patterns),
         default_order_count=msg.default_order_count,
         max_orders=msg.max_orders if msg.has_max_orders else None,
@@ -46,20 +89,64 @@ def _business_from_proto(msg: phedron_db_pb2.BusinessProfileMessage) -> Business
     )
 
 
+def _address_from_proto(msg: phedron_db_pb2.CustomerAddressMessage) -> CustomerAddressData:
+    geo = (
+        GeoLocationData(
+            latitude=msg.geo_location.latitude,
+            longitude=msg.geo_location.longitude,
+        )
+        if msg.has_geo_location
+        else None
+    )
+    return CustomerAddressData(
+        id=msg.id,
+        first_name=msg.first_name,
+        last_name=msg.last_name or None,
+        street=msg.street,
+        house_no=msg.house_no,
+        postal_code=msg.postal_code,
+        place_name=msg.place_name,
+        country=msg.country,
+        geo_location=geo,
+        address_detail=msg.address_detail or None,
+        instructions=msg.instructions or None,
+    )
+
+
+def _address_to_proto(addr: CustomerAddressData) -> phedron_db_pb2.CustomerAddressMessage:
+    has_geo = addr.geo_location is not None
+    return phedron_db_pb2.CustomerAddressMessage(
+        id=addr.id or 0,
+        first_name=addr.first_name,
+        last_name=addr.last_name or "",
+        street=addr.street,
+        house_no=addr.house_no,
+        postal_code=addr.postal_code,
+        place_name=addr.place_name,
+        country=addr.country,
+        has_geo_location=has_geo,
+        geo_location=phedron_db_pb2.GeoLocationMessage(
+            latitude=addr.geo_location.latitude if addr.geo_location else 0.0,
+            longitude=addr.geo_location.longitude if addr.geo_location else 0.0,
+        ),
+        address_detail=addr.address_detail or "",
+        instructions=addr.instructions or "",
+    )
+
+
 def _customer_from_proto(msg: phedron_db_pb2.CustomerMessage) -> CustomerData:
     return CustomerData(
         id=msg.id,
-        external_customer_no=msg.external_customer_no,
-        first_name=msg.first_name,
-        last_name=msg.last_name,
+        customer_no=msg.customer_no,
+        customer_type=_PROTO_TO_CUSTOMER_TYPE.get(msg.customer_type, "PRIVATE"),
+        customer_classification=_PROTO_TO_CLASSIFICATION.get(
+            msg.customer_classification, "BX"
+        ),
+        region_profile=list(msg.region_profile),
+        customer_addresses=[_address_from_proto(a) for a in msg.customer_addresses],
+        area_profile_id=msg.area_profile_id,
         email=msg.email,
         phone=msg.phone,
-        street=msg.street,
-        house_number=msg.house_number,
-        postal_code=msg.postal_code,
-        city=msg.city,
-        country_code=msg.country_code,
-        area_profile_id=msg.area_profile_id,
         created_at=datetime.fromisoformat(msg.created_at),
     )
 
@@ -125,10 +212,11 @@ class DBGrpcClient:
         self._settings = settings
         self._channel: grpc.aio.Channel | None = None
         self._stub: phedron_db_pb2_grpc.PhedronDatabaseServiceStub | None = None
+        self._region_stub: region_profile_pb2_grpc.RegionProfileServiceStub | None = None
 
-    def _ensure_stub(self) -> phedron_db_pb2_grpc.PhedronDatabaseServiceStub:
-        if self._stub is not None:
-            return self._stub
+    def _ensure_channel(self) -> grpc.aio.Channel:
+        if self._channel is not None:
+            return self._channel
 
         options = [
             ("grpc.keepalive_time_ms", 15000),
@@ -153,14 +241,26 @@ class DBGrpcClient:
                 self._settings.DB_GRPC_TARGET, options=options
             )
 
-        self._stub = phedron_db_pb2_grpc.PhedronDatabaseServiceStub(self._channel)
+        return self._channel
+
+    def _ensure_stub(self) -> phedron_db_pb2_grpc.PhedronDatabaseServiceStub:
+        if self._stub is None:
+            self._stub = phedron_db_pb2_grpc.PhedronDatabaseServiceStub(self._ensure_channel())
         return self._stub
+
+    def _ensure_region_stub(self) -> region_profile_pb2_grpc.RegionProfileServiceStub:
+        if self._region_stub is None:
+            self._region_stub = region_profile_pb2_grpc.RegionProfileServiceStub(
+                self._ensure_channel()
+            )
+        return self._region_stub
 
     async def close(self) -> None:
         if self._channel is not None:
             await self._channel.close()
             self._channel = None
             self._stub = None
+            self._region_stub = None
 
     async def healthcheck(self) -> dict[str, Any]:
         stub = self._ensure_stub()
@@ -188,6 +288,41 @@ class DBGrpcClient:
             timeout=self._settings.DB_GRPC_TIMEOUT_SECONDS,
         )
         return [_area_from_proto(item) for item in resp.profiles]
+
+    async def get_contract_region_profile(
+        self, code: str
+    ) -> region_profile_pb2.RegionProfile | None:
+        stub = self._ensure_region_stub()
+        try:
+            resp = await stub.GetRegionProfile(
+                region_profile_pb2.GetRegionProfileRequest(code=code),
+                timeout=self._settings.DB_GRPC_TIMEOUT_SECONDS,
+            )
+            return resp.profile
+        except grpc.aio.AioRpcError as exc:
+            if exc.code() == grpc.StatusCode.NOT_FOUND:
+                return None
+            raise
+
+    async def list_contract_region_profiles(
+        self, version: str = ""
+    ) -> region_profile_pb2.RegionProfileConfig:
+        stub = self._ensure_region_stub()
+        resp = await stub.ListRegionProfiles(
+            region_profile_pb2.ListRegionProfilesRequest(version=version),
+            timeout=self._settings.DB_GRPC_TIMEOUT_SECONDS,
+        )
+        return resp.config
+
+    async def upsert_contract_region_profile(
+        self, profile: region_profile_pb2.RegionProfile
+    ) -> region_profile_pb2.RegionProfile:
+        stub = self._ensure_region_stub()
+        resp = await stub.UpsertRegionProfile(
+            region_profile_pb2.UpsertRegionProfileRequest(profile=profile),
+            timeout=self._settings.DB_GRPC_TIMEOUT_SECONDS,
+        )
+        return resp.profile
 
     async def get_area_profile(self, profile_id: int) -> AreaProfileData | None:
         stub = self._ensure_stub()
@@ -256,6 +391,21 @@ class DBGrpcClient:
         )
         return [_customer_from_proto(item) for item in resp.customers]
 
+    async def get_customer_by_no(self, customer_no: str) -> CustomerData | None:
+        stub = self._ensure_stub()
+        try:
+            resp = await stub.GetCustomerByNo(
+                phedron_db_pb2.GetCustomerByNoRequest(customer_no=customer_no),
+                timeout=self._settings.DB_GRPC_TIMEOUT_SECONDS,
+            )
+            return _customer_from_proto(resp)
+        except grpc.aio.AioRpcError as exc:
+            if exc.code() == grpc.StatusCode.NOT_FOUND:
+                return None
+            if exc.code() == grpc.StatusCode.INVALID_ARGUMENT:
+                raise CustomerValidationError(exc.details() or "Invalid customerNo") from exc
+            raise
+
     async def pick_eligible_customers(
         self,
         *,
@@ -279,36 +429,53 @@ class DBGrpcClient:
     async def create_customer(
         self,
         *,
-        external_customer_no: str,
-        first_name: str,
-        last_name: str,
-        email: str,
-        phone: str,
-        street: str,
-        house_number: str,
-        postal_code: str,
-        city: str,
-        country_code: str,
-        area_profile_id: int,
+        customer_no: str,
+        customer_type: str,
+        customer_classification: str,
+        region_profile: list[str] | None = None,
+        customer_addresses: list[CustomerAddressData] | None = None,
+        area_profile_id: int | None = None,
+        email: str = "",
+        phone: str = "",
     ) -> CustomerData:
         stub = self._ensure_stub()
-        resp = await stub.CreateCustomer(
-            phedron_db_pb2.CreateCustomerRequest(
-                external_customer_no=external_customer_no,
-                first_name=first_name,
-                last_name=last_name,
-                email=email,
-                phone=phone,
-                street=street,
-                house_number=house_number,
-                postal_code=postal_code,
-                city=city,
-                country_code=country_code,
-                area_profile_id=area_profile_id,
-            ),
-            timeout=self._settings.DB_GRPC_TIMEOUT_SECONDS,
-        )
-        return _customer_from_proto(resp)
+        proto_type = _CUSTOMER_TYPE_TO_PROTO.get(customer_type)
+        if proto_type is None:
+            raise CustomerValidationError(f"Invalid customerType: {customer_type}")
+        proto_cls = _CLASSIFICATION_TO_PROTO.get(customer_classification)
+        if proto_cls is None:
+            raise CustomerValidationError(
+                f"Invalid customerClassification: {customer_classification}"
+            )
+
+        try:
+            resp = await stub.CreateCustomer(
+                phedron_db_pb2.CreateCustomerRequest(
+                    customer_no=customer_no,
+                    customer_type=proto_type,
+                    customer_classification=proto_cls,
+                    region_profile=region_profile or [],
+                    customer_addresses=[
+                        _address_to_proto(addr) for addr in (customer_addresses or [])
+                    ],
+                    has_area_profile_id=area_profile_id is not None,
+                    area_profile_id=area_profile_id or 0,
+                    email=email,
+                    phone=phone,
+                ),
+                timeout=self._settings.DB_GRPC_TIMEOUT_SECONDS,
+            )
+            return _customer_from_proto(resp)
+        except grpc.aio.AioRpcError as exc:
+            if exc.code() == grpc.StatusCode.ALREADY_EXISTS:
+                raise CustomerAlreadyExistsError(
+                    exc.details() or f"Customer '{customer_no}' already exists"
+                ) from exc
+            if exc.code() == grpc.StatusCode.INVALID_ARGUMENT:
+                raise CustomerValidationError(
+                    exc.details() or "Invalid customer payload"
+                ) from exc
+            raise
 
     async def create_simulation_run(
         self,

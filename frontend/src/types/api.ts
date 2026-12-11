@@ -1,4 +1,9 @@
-export type SimulationMode = 'fast' | 'normal';
+export type SimulationMode = 'fast' | 'normal' | 'slow';
+
+export interface AllowedCity {
+  name: string;
+  postal_code_patterns: string[];
+}
 
 export interface AreaProfile {
   id: number;
@@ -7,7 +12,7 @@ export interface AreaProfile {
   locale: string;
   country_code: string;
   default_city: string;
-  allowed_cities: string[];
+  allowed_cities: AllowedCity[];
   postal_code_patterns: string[];
   default_order_count: number;
   max_orders: number | null;
@@ -40,20 +45,56 @@ export interface Article {
   active: boolean;
 }
 
+export type CustomerType = 'PRIVATE' | 'BUSINESS' | 'GOVERNMENTAL';
+
+export type CustomerClassification =
+  | 'AX'
+  | 'AY'
+  | 'AZ'
+  | 'BX'
+  | 'BY'
+  | 'BZ'
+  | 'CX'
+  | 'CY'
+  | 'CZ';
+
+export interface GeoLocation {
+  latitude: number;
+  longitude: number;
+}
+
+export interface CustomerAddress {
+  firstName: string;
+  lastName?: string | null;
+  street: string;
+  houseNo: string;
+  postalCode: string;
+  placeName: string;
+  country: string;
+  geoLocation?: GeoLocation | null;
+  addressDetail?: string | null;
+  instructions?: string | null;
+}
+
 export interface Customer {
   id: number;
-  external_customer_no: string;
-  first_name: string;
-  last_name: string;
+  customerNo: string;
+  customerType: CustomerType;
+  customerClassification: CustomerClassification;
+  regionProfile?: string[] | null;
+  customerAddresses: CustomerAddress[];
+  areaProfileId: number;
   email: string;
   phone: string;
-  street: string;
-  house_number: string;
-  postal_code: string;
-  city: string;
-  country_code: string;
-  area_profile_id: number;
-  created_at: string;
+  createdAt: string;
+}
+
+export interface CustomerCreateRequest {
+  customerNo: string;
+  customerType: CustomerType;
+  customerClassification: CustomerClassification;
+  regionProfile?: string[];
+  customerAddresses?: CustomerAddress[];
 }
 
 export interface SimulationEventEntry {
