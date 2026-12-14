@@ -1,0 +1,35 @@
+{
+  "version": "1.0",
+  "profiles": [
+    {
+      "code": "london",
+      "name": "London",
+      "locale": "en_GB",
+      "country_code": "GB",
+      "core_city": "London",
+      "allowed_cities": [
+        {
+          "name": "London",
+          "postal_code_patterns": [
+            "SW1A #AA",
+            "E1 #AA",
+            "EC2A #AA",
+            "W1D #AA",
+            "NW1 #AA",
+            "SE1 #AA",
+            "N1 #AA"
+          ]
+        }
+      ],
+      "concurrent_shoppers": {
+        "min": 1,
+        "max": 10,
+        "default_value": 5
+      },
+      "max_orders": 2000,
+      "default_order_count": 40,
+      "existing_customer_ratio": 0.95,
+      "default_mode": "normal"
+    }
+  ]
+}

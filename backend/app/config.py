@@ -1,0 +1,300 @@
+import json
+import re
+from functools import lru_cache
+from pathlib import Path
+from pydantic import Field, PrivateAttr, field_validator, model_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+ALLOWED_SKIP_ISSUER_ENVS = {"test", "testing", "staging", "stage", "dev", "development"}
+_HTTP_HEADER_NAME_RE = re.compile(r"^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$")
+_RESERVED_HEADER_NAMES = {"authorization", "content-length", "host"}
+
+
+def _read_secret_or_config_file(
+    *,
+    name: str,
+    current_value: str,
+    file_path: str = "",
+    secrets_dir: str = "/run/secrets",
+    required: bool = True,
+) -> str:
+    """
+    Use plaintext `.env`/environment value when non-empty; otherwise fall back to
+    `<NAME>_FILE` or the container secrets store (`/run/secrets`, `/var/run/secrets`).
+    """
+    if current_value and current_value.strip():
+        return current_value
+
+    explicit_file = file_path.strip()
+    if explicit_file:
+        candidate = Path(explicit_file)
+        try:
+            if candidate.is_file():
+                secret_text = candidate.read_text(encoding="utf-8").rstrip("\r\n")
+                if secret_text.strip():
+                    return secret_text
+        except OSError as exc:
+            raise ValueError(f"{name}_FILE='{explicit_file}' could not be read: {exc}") from exc
+        raise ValueError(f"{name}_FILE='{explicit_file}' does not exist or is empty.")
+
+    secret_filenames = (name, name.lower(), name.lower().replace("_", "-"))
+    search_dirs: list[Path] = []
+    if secrets_dir and secrets_dir.strip():
+        search_dirs.append(Path(secrets_dir.strip()))
+    for fallback_dir in (Path("/run/secrets"), Path("/var/run/secrets")):
+        if fallback_dir not in search_dirs:
+            search_dirs.append(fallback_dir)
+
+    checked_paths: list[str] = []
+    for directory in search_dirs:
+        for filename in secret_filenames:
+            candidate = directory / filename
+            checked_paths.append(str(candidate))
+            try:
+                if candidate.is_file():
+                    secret_text = candidate.read_text(encoding="utf-8").rstrip("\r\n")
+                    if secret_text.strip():
+                        return secret_text
+            except OSError:
+                continue
+
+    if not required:
+        return ""
+
+    raise ValueError(
+        f"{name} is empty and no secret was found in {name}_FILE or container secrets store "
+        f"({', '.join(checked_paths[:4])}). Provide {name} in .env or mount a Podman/Kubernetes secret."
+    )
+
+
+def resolve_secret_value(
+    *,
+    name: str,
+    current_value: str,
+    file_path: str = "",
+    secrets_dir: str = "/run/secrets",
+) -> str:
+    return _read_secret_or_config_file(
+        name=name,
+        current_value=current_value,
+        file_path=file_path,
+        secrets_dir=secrets_dir,
+        required=True,
+    )
+
+
+def _normalize_header_pair(raw_name: str, raw_value: object) -> tuple[str, str]:
+    header_name = raw_name.strip()
+    if not header_name or not _HTTP_HEADER_NAME_RE.match(header_name):
+        raise ValueError(
+            f"Invalid custom HTTP header name {raw_name!r}. Header names must follow RFC HTTP token syntax."
+        )
+    if header_name.lower() in _RESERVED_HEADER_NAMES:
+        raise ValueError(
+            f"Custom HTTP header {header_name!r} cannot override reserved transport header."
+        )
+
+    if raw_value is None or isinstance(raw_value, dict):
+        raise ValueError(f"Custom HTTP header {header_name!r} must have a scalar or list-of-scalars value.")
+    if isinstance(raw_value, list):
+        parts: list[str] = []
+        for item in raw_value:
+            if item is None or isinstance(item, (dict, list)):
+                raise ValueError(f"Custom HTTP header {header_name!r} contains an unsupported nested item.")
+            item_str = str(item).strip()
+            if item_str:
+                parts.append(item_str)
+        header_value = ",".join(parts)
+    elif isinstance(raw_value, bool):
+        header_value = "true" if raw_value else "false"
+    else:
+        header_value = str(raw_value).strip()
+
+    if any(ch in header_value for ch in ("\r", "\n", "\x00")):
+        raise ValueError(f"Custom HTTP header {header_name!r} value contains forbidden control characters.")
+
+    return header_name, header_value
+
+
+def parse_custom_headers(raw_headers: str) -> dict[str, str]:
+    """
+    Parse dynamic outbound HTTP headers from either:
+      1. JSON object string: '{"X-Custom-Header": "value", "X-List": ["a", "b"]}'
+      2. Semicolon- or newline-delimited key=value / key:value pairs
+    Returns normalized {header_name: header_value} preserving valid non-empty entries.
+    """
+    text = raw_headers.strip()
+    if not text:
+        return {}
+
+    parsed: dict[str, str] = {}
+    seen_lower: dict[str, str] = {}
+
+    if text.startswith("{"):
+        try:
+            loaded = json.loads(text)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"OMS_CUSTOM_HEADERS contains invalid JSON: {exc}") from exc
+        if not isinstance(loaded, dict):
+            raise ValueError("OMS_CUSTOM_HEADERS JSON must be an object mapping header names to values.")
+        entries = list(loaded.items())
+    else:
+        entries = []
+        for chunk in re.split(r"[;\r\n]+", text):
+            item = chunk.strip()
+            if not item:
+                continue
+            eq_idx = item.find("=")
+            colon_idx = item.find(":")
+            if eq_idx != -1 and (colon_idx == -1 or eq_idx < colon_idx):
+                k, v = item[:eq_idx], item[eq_idx + 1 :]
+            elif colon_idx != -1:
+                k, v = item[:colon_idx], item[colon_idx + 1 :]
+            else:
+                raise ValueError(
+                    f"Invalid OMS_CUSTOM_HEADERS entry {item!r}. Expected JSON object or 'Header=Value' pairs."
+                )
+            entries.append((k, v))
+
+    for raw_key, raw_val in entries:
+        if not isinstance(raw_key, str):
+            raise ValueError("Custom HTTP header keys must be strings.")
+        name, value = _normalize_header_pair(raw_key, raw_val)
+        if not value:
+            continue
+        lower_name = name.lower()
+        if lower_name in seen_lower:
+            parsed.pop(seen_lower[lower_name], None)
+        seen_lower[lower_name] = name
+        parsed[name] = value
+
+    return parsed
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+    _parsed_custom_headers: dict[str, str] = PrivateAttr(default_factory=dict)
+
+    # Runtime Environment
+    APP_ENV: str = "production"
+    SECRETS_DIR: str = "/run/secrets"
+
+    # Server & Outbound TLS Policy
+    TLS_ENABLED: bool = True
+    TLS_CERT_FILE: str = "/etc/phedron/certs/tls.crt"
+    TLS_KEY_FILE: str = "/etc/phedron/certs/tls.key"
+    TLS_CA_FILE: str = ""
+    TLS_EXTRA_CA_BUNDLE: str = ""
+    TLS_ALLOW_TLS12: bool = False
+    TLS_SKIP_ISSUER_VALIDATION: bool = False
+    TLS_RELOAD_INTERVAL_SECONDS: float = 5.0
+    BACKEND_HOST: str = "0.0.0.0"
+    BACKEND_PORT: int = 8443
+
+    # Internal gRPC PostgreSQL Gateway
+    DB_GRPC_TARGET: str = "db-grpc:50051"
+    DB_GRPC_TLS_ENABLED: bool = False
+    DB_GRPC_TLS_CA_FILE: str = ""
+    DB_GRPC_TIMEOUT_SECONDS: float = 10.0
+
+    # Keycloak OIDC & OAuth2 Authorization
+    KEYCLOAK_URL: str
+    KEYCLOAK_REALM: str
+    KEYCLOAK_CLIENT_ID: str
+    KEYCLOAK_AUDIENCE: str = ""
+    ORDER_MANAGER_RESOURCE_ID: str = "order-manager"
+    ORDER_MANAGER_ROLE: str = "operator"
+
+    # External OMS Gateway (Configurable REST/JSON + CloudEvents Integration)
+    OMS_API_BASE_URL: str
+    OMS_OAUTH_TOKEN_URL: str
+    OMS_CLIENT_ID: str
+    OMS_CLIENT_SECRET: str = Field(default="", repr=False)
+    OMS_CLIENT_SECRET_FILE: str = ""
+    OMS_OAUTH_SCOPE: str = "openid email profile"
+
+    # OMS Domain, Endpoints & Custom HTTP Headers (generic defaults; supply deployment config via .env/secrets)
+    OMS_CLIENT_NO: str = "CLIENT_01"
+    OMS_BUSINESS_CASE_NO: str = "STANDARD_DELIVERY"
+    OMS_PLANNING_PATH: str = "/orders/plan"
+    OMS_CONFIRM_PATH: str = "/orders/confirm"
+    OMS_ABORT_PATH: str = "/orders/abort"
+    OMS_CE_SOURCE: str = "urn:phedron:order-simulator"
+    OMS_CE_TYPE_PLANNING: str = "urn:phedron:oms:order-planning:request"
+    OMS_CE_TYPE_CONFIRM: str = "urn:phedron:oms:order-planning:confirm"
+    OMS_CE_TYPE_ABORT: str = "urn:phedron:oms:order-planning:abort"
+    OMS_CUSTOM_HEADERS: str = Field(default="", repr=False)
+    OMS_CUSTOM_HEADERS_FILE: str = ""
+    OMS_REQUEST_TIMEOUT_SECONDS: float = 30.0
+
+    # JSON Region & Business Profile Directories
+    REGION_PROFILES_DIR: str = "/etc/phedron/config/regions"
+    BUSINESS_PROFILES_DIR: str = "/etc/phedron/config/businesses"
+
+    # Scheduler
+    SCHEDULER_ENABLED: bool = False
+    SCHEDULER_INTERVAL_SECONDS: int = 300
+    SCHEDULER_AREA_PROFILE_ID: int = 1
+    SCHEDULER_BUSINESS_PROFILE_CODE: str = "ecom_food"
+    SCHEDULER_CONCURRENCY: int = 5
+
+    # HTTP / CORS
+    CORS_ORIGINS: str = "https://localhost:8080,http://localhost:8080"
+
+    @field_validator("OMS_API_BASE_URL", "KEYCLOAK_URL", mode="before")
+    @classmethod
+    def strip_trailing_slash(cls, value: str) -> str:
+        return value.rstrip("/") if isinstance(value, str) else value
+
+    @model_validator(mode="after")
+    def validate_and_resolve_settings(self) -> "Settings":
+        env_normalized = self.APP_ENV.strip().lower()
+        if self.TLS_SKIP_ISSUER_VALIDATION and env_normalized not in ALLOWED_SKIP_ISSUER_ENVS:
+            raise ValueError(
+                "TLS_SKIP_ISSUER_VALIDATION=true is only permitted in test/staging environments "
+                f"(received APP_ENV={self.APP_ENV!r})."
+            )
+        self.OMS_CLIENT_SECRET = resolve_secret_value(
+            name="OMS_CLIENT_SECRET",
+            current_value=self.OMS_CLIENT_SECRET,
+            file_path=self.OMS_CLIENT_SECRET_FILE,
+            secrets_dir=self.SECRETS_DIR,
+        )
+        raw_custom_headers = _read_secret_or_config_file(
+            name="OMS_CUSTOM_HEADERS",
+            current_value=self.OMS_CUSTOM_HEADERS,
+            file_path=self.OMS_CUSTOM_HEADERS_FILE,
+            secrets_dir=self.SECRETS_DIR,
+            required=False,
+        )
+        self._parsed_custom_headers = parse_custom_headers(raw_custom_headers)
+        return self
+
+    @property
+    def is_test_or_staging(self) -> bool:
+        return self.APP_ENV.strip().lower() in ALLOWED_SKIP_ISSUER_ENVS
+
+    @property
+    def cors_origin_list(self) -> list[str]:
+        return [origin.strip() for origin in self.CORS_ORIGINS.split(",") if origin.strip()]
+
+    @property
+    def keycloak_issuer(self) -> str:
+        return f"{self.KEYCLOAK_URL}/realms/{self.KEYCLOAK_REALM}"
+
+    @property
+    def keycloak_jwks_url(self) -> str:
+        return f"{self.keycloak_issuer}/protocol/openid-connect/certs"
+
+    @property
+    def keycloak_userinfo_url(self) -> str:
+        return f"{self.keycloak_issuer}/protocol/openid-connect/userinfo"
+
+    @property
+    def oms_custom_headers(self) -> dict[str, str]:
+        return dict(self._parsed_custom_headers)
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()

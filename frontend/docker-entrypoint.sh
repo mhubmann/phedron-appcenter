@@ -1,0 +1,28 @@
+#!/bin/sh
+set -eu
+
+escape_js() {
+  printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'
+}
+
+KEYCLOAK_URL_ESC=$(escape_js "${KEYCLOAK_URL:-}")
+KEYCLOAK_REALM_ESC=$(escape_js "${KEYCLOAK_REALM:-}")
+KEYCLOAK_CLIENT_ID_ESC=$(escape_js "${KEYCLOAK_CLIENT_ID:-}")
+ORDER_MANAGER_RESOURCE_ID_ESC=$(escape_js "${ORDER_MANAGER_RESOURCE_ID:-order-manager}")
+ORDER_MANAGER_ROLE_ESC=$(escape_js "${ORDER_MANAGER_ROLE:-operator}")
+SESSION_IDLE_TIMEOUT_SECONDS_ESC=$(escape_js "${SESSION_IDLE_TIMEOUT_SECONDS:-900}")
+API_BASE_URL_ESC=$(escape_js "${API_BASE_URL:-}")
+
+cat <<EOF > /usr/share/nginx/html/env-config.js
+window.__ENV__ = {
+  KEYCLOAK_URL: "${KEYCLOAK_URL_ESC}",
+  KEYCLOAK_REALM: "${KEYCLOAK_REALM_ESC}",
+  KEYCLOAK_CLIENT_ID: "${KEYCLOAK_CLIENT_ID_ESC}",
+  ORDER_MANAGER_RESOURCE_ID: "${ORDER_MANAGER_RESOURCE_ID_ESC}",
+  ORDER_MANAGER_ROLE: "${ORDER_MANAGER_ROLE_ESC}",
+  SESSION_IDLE_TIMEOUT_SECONDS: "${SESSION_IDLE_TIMEOUT_SECONDS_ESC}",
+  API_BASE_URL: "${API_BASE_URL_ESC}"
+};
+EOF
+
+exec "$@"

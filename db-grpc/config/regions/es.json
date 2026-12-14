@@ -1,0 +1,716 @@
+{
+  "version": "1.0",
+  "profiles": [
+    {
+      "code": "madrid",
+      "name": "Madrid",
+      "locale": "es_ES",
+      "country_code": "ES",
+      "core_city": "Madrid",
+      "allowed_cities": [
+        {
+          "name": "Madrid",
+          "postal_code_patterns": [
+            "28001", "28002", "28003", "28004", "28005", "28006", "28007", "28008", "28009",
+            "2801#", "2802#", "2803#", "2804#",
+            "28050", "28051", "28052", "28053", "28054", "28055",
+            "28070", "28071", "28080", "28082", "28083", "28085", "28086", "28087"
+          ]
+        },
+        {
+          "name": "Alcobendas",
+          "postal_code_patterns": ["28100", "28108", "28109"]
+        },
+        {
+          "name": "Algete",
+          "postal_code_patterns": ["28110", "28119", "28120"]
+        },
+        {
+          "name": "Colmenar Viejo",
+          "postal_code_patterns": ["28120", "28707", "28770"]
+        },
+        {
+          "name": "Valdeolmos-Alalpardo",
+          "postal_code_patterns": ["28130"]
+        },
+        {
+          "name": "Fuente el Saz de Jarama",
+          "postal_code_patterns": ["28140"]
+        },
+        {
+          "name": "Valdetorres de Jarama",
+          "postal_code_patterns": ["28150"]
+        },
+        {
+          "name": "Talamanca de Jarama",
+          "postal_code_patterns": ["28160"]
+        },
+        {
+          "name": "Valdepiélagos",
+          "postal_code_patterns": ["28170"]
+        },
+        {
+          "name": "Torrelaguna",
+          "postal_code_patterns": ["28180"]
+        },
+        {
+          "name": "Patones",
+          "postal_code_patterns": ["28189"]
+        },
+        {
+          "name": "El Atazar",
+          "postal_code_patterns": ["28189"]
+        },
+        {
+          "name": "El Cardoso de la Sierra",
+          "postal_code_patterns": ["28190"]
+        },
+        {
+          "name": "Puebla de la Sierra",
+          "postal_code_patterns": ["28190"]
+        },
+        {
+          "name": "Horcajuelo de la Sierra",
+          "postal_code_patterns": ["28191"]
+        },
+        {
+          "name": "Prádena del Rincón",
+          "postal_code_patterns": ["28191"]
+        },
+        {
+          "name": "El Berrueco",
+          "postal_code_patterns": ["28192"]
+        },
+        {
+          "name": "Cervera de Buitrago",
+          "postal_code_patterns": ["28193"]
+        },
+        {
+          "name": "Robledillo de la Jara",
+          "postal_code_patterns": ["28194"]
+        },
+        {
+          "name": "Berzosa del Lozoya",
+          "postal_code_patterns": ["28194"]
+        },
+        {
+          "name": "Puentes Viejas",
+          "postal_code_patterns": ["28195", "28196", "28754"]
+        },
+        {
+          "name": "San Lorenzo de El Escorial",
+          "postal_code_patterns": ["28200", "28209"]
+        },
+        {
+          "name": "Valdemorillo",
+          "postal_code_patterns": ["28210"]
+        },
+        {
+          "name": "Navalagamella",
+          "postal_code_patterns": ["28210", "28212"]
+        },
+        {
+          "name": "El Escorial",
+          "postal_code_patterns": ["28211", "28219", "28280", "28292"]
+        },
+        {
+          "name": "Colmenar del Arroyo",
+          "postal_code_patterns": ["28213"]
+        },
+        {
+          "name": "Fresnedillas de la Oliva",
+          "postal_code_patterns": ["28214"]
+        },
+        {
+          "name": "Majadahonda",
+          "postal_code_patterns": ["28220", "28221", "28222"]
+        },
+        {
+          "name": "Pozuelo de Alarcón",
+          "postal_code_patterns": ["28223", "28224"]
+        },
+        {
+          "name": "Villanueva del Pardillo",
+          "postal_code_patterns": ["28229"]
+        },
+        {
+          "name": "Galapagar",
+          "postal_code_patterns": ["28229", "28250", "28260", "28292", "28400", "28420"]
+        },
+        {
+          "name": "Las Rozas de Madrid",
+          "postal_code_patterns": ["28231", "28232", "28290"]
+        },
+        {
+          "name": "Hoyo de Manzanares",
+          "postal_code_patterns": ["28240", "28248"]
+        },
+        {
+          "name": "Torrelodones",
+          "postal_code_patterns": ["28250"]
+        },
+        {
+          "name": "Colmenarejo",
+          "postal_code_patterns": ["28270"]
+        },
+        {
+          "name": "Zarzalejo",
+          "postal_code_patterns": ["28293"]
+        },
+        {
+          "name": "Robledo de Chavela",
+          "postal_code_patterns": ["28294"]
+        },
+        {
+          "name": "Valdemaqueda",
+          "postal_code_patterns": ["28295"]
+        },
+        {
+          "name": "Santa María de la Alameda",
+          "postal_code_patterns": ["28296", "28297"]
+        },
+        {
+          "name": "Aranjuez",
+          "postal_code_patterns": ["28300", "28310", "28311", "28312"]
+        },
+        {
+          "name": "Pinto",
+          "postal_code_patterns": ["28320"]
+        },
+        {
+          "name": "San Martín de la Vega",
+          "postal_code_patterns": ["28330"]
+        },
+        {
+          "name": "Valdemoro",
+          "postal_code_patterns": ["28341", "28342", "28343"]
+        },
+        {
+          "name": "Ciempozuelos",
+          "postal_code_patterns": ["28350"]
+        },
+        {
+          "name": "Titulcia",
+          "postal_code_patterns": ["28359"]
+        },
+        {
+          "name": "Villaconejos",
+          "postal_code_patterns": ["28360"]
+        },
+        {
+          "name": "Chinchón",
+          "postal_code_patterns": ["28370", "28530"]
+        },
+        {
+          "name": "Colmenar de Oreja",
+          "postal_code_patterns": ["28380"]
+        },
+        {
+          "name": "Belmonte de Tajo",
+          "postal_code_patterns": ["28390"]
+        },
+        {
+          "name": "Valdelaguna",
+          "postal_code_patterns": ["28391"]
+        },
+        {
+          "name": "Collado Villalba",
+          "postal_code_patterns": ["28400"]
+        },
+        {
+          "name": "Manzanares el Real",
+          "postal_code_patterns": ["28410", "28492"]
+        },
+        {
+          "name": "Moralzarzal",
+          "postal_code_patterns": ["28411"]
+        },
+        {
+          "name": "El Boalo",
+          "postal_code_patterns": ["28411", "28412", "28413", "28419", "28492"]
+        },
+        {
+          "name": "El Redegüelo",
+          "postal_code_patterns": ["28412"]
+        },
+        {
+          "name": "Alpedrete",
+          "postal_code_patterns": ["28430"]
+        },
+        {
+          "name": "Collado Mediano",
+          "postal_code_patterns": ["28430", "28450"]
+        },
+        {
+          "name": "Guadarrama",
+          "postal_code_patterns": ["28440", "28480"]
+        },
+        {
+          "name": "Los Molinos",
+          "postal_code_patterns": ["28460"]
+        },
+        {
+          "name": "Cercedilla",
+          "postal_code_patterns": ["28470", "28479"]
+        },
+        {
+          "name": "Los Baldios",
+          "postal_code_patterns": ["28470"]
+        },
+        {
+          "name": "Becerril de la Sierra",
+          "postal_code_patterns": ["28490"]
+        },
+        {
+          "name": "Navacerrada",
+          "postal_code_patterns": ["28491"]
+        },
+        {
+          "name": "Arganda del Rey",
+          "postal_code_patterns": ["28500"]
+        },
+        {
+          "name": "Campo Real",
+          "postal_code_patterns": ["28510"]
+        },
+        {
+          "name": "Valdilecha",
+          "postal_code_patterns": ["28511"]
+        },
+        {
+          "name": "Villar del Olmo",
+          "postal_code_patterns": ["28512"]
+        },
+        {
+          "name": "Nuevo Baztán",
+          "postal_code_patterns": ["28514"]
+        },
+        {
+          "name": "Olmeda de las Fuentes",
+          "postal_code_patterns": ["28515"]
+        },
+        {
+          "name": "Rivas-Vaciamadrid",
+          "postal_code_patterns": ["28521", "28522", "28523", "28524"]
+        },
+        {
+          "name": "Morata de Tajuña",
+          "postal_code_patterns": ["28530"]
+        },
+        {
+          "name": "Perales de Tajuña",
+          "postal_code_patterns": ["28540"]
+        },
+        {
+          "name": "Tielmes",
+          "postal_code_patterns": ["28550"]
+        },
+        {
+          "name": "Carabaña",
+          "postal_code_patterns": ["28560"]
+        },
+        {
+          "name": "Orusco de Tajuña",
+          "postal_code_patterns": ["28570"]
+        },
+        {
+          "name": "Ambite",
+          "postal_code_patterns": ["28580"]
+        },
+        {
+          "name": "Villarejo de Salvanés",
+          "postal_code_patterns": ["28590"]
+        },
+        {
+          "name": "Valdaracete",
+          "postal_code_patterns": ["28594"]
+        },
+        {
+          "name": "Estremera",
+          "postal_code_patterns": ["28595"]
+        },
+        {
+          "name": "Brea de Tajo",
+          "postal_code_patterns": ["28596"]
+        },
+        {
+          "name": "Fuentidueña de Tajo",
+          "postal_code_patterns": ["28597"]
+        },
+        {
+          "name": "Villamanrique de Tajo",
+          "postal_code_patterns": ["28598"]
+        },
+        {
+          "name": "Navalcarnero",
+          "postal_code_patterns": ["28600"]
+        },
+        {
+          "name": "El Álamo",
+          "postal_code_patterns": ["28607"]
+        },
+        {
+          "name": "Villanueva de Perales",
+          "postal_code_patterns": ["28609"]
+        },
+        {
+          "name": "Sevilla la Nueva",
+          "postal_code_patterns": ["28609"]
+        },
+        {
+          "name": "Villamanta",
+          "postal_code_patterns": ["28610"]
+        },
+        {
+          "name": "Aldea del Fresno",
+          "postal_code_patterns": ["28620"]
+        },
+        {
+          "name": "Villa del Prado",
+          "postal_code_patterns": ["28630"]
+        },
+        {
+          "name": "Cadalso de los Vidrios",
+          "postal_code_patterns": ["28640", "28648"]
+        },
+        {
+          "name": "Rozas de Puerto Real",
+          "postal_code_patterns": ["28649"]
+        },
+        {
+          "name": "Cenicientos",
+          "postal_code_patterns": ["28650"]
+        },
+        {
+          "name": "Boadilla del Monte",
+          "postal_code_patterns": ["28660", "28668", "28669"]
+        },
+        {
+          "name": "Alcorcón",
+          "postal_code_patterns": ["28668", "28920", "28921", "28922", "28923", "28924", "28925"]
+        },
+        {
+          "name": "Villaviciosa de Odón",
+          "postal_code_patterns": ["28670", "28679"]
+        },
+        {
+          "name": "San Martín de Valdeiglesias",
+          "postal_code_patterns": ["28680"]
+        },
+        {
+          "name": "Brunete",
+          "postal_code_patterns": ["28690"]
+        },
+        {
+          "name": "Villanueva de la Cañada",
+          "postal_code_patterns": ["28691", "28692"]
+        },
+        {
+          "name": "Quijorna",
+          "postal_code_patterns": ["28693"]
+        },
+        {
+          "name": "Chapinería",
+          "postal_code_patterns": ["28694"]
+        },
+        {
+          "name": "Navas del Rey",
+          "postal_code_patterns": ["28695"]
+        },
+        {
+          "name": "Pelayos de la Presa",
+          "postal_code_patterns": ["28696"]
+        },
+        {
+          "name": "San Sebastián de los Reyes",
+          "postal_code_patterns": ["28701", "28702", "28703", "28706", "28707", "28708", "28709", "28760"]
+        },
+        {
+          "name": "El Molar",
+          "postal_code_patterns": ["28710"]
+        },
+        {
+          "name": "Bustarviejo",
+          "postal_code_patterns": ["28720"]
+        },
+        {
+          "name": "Cabanillas de la Sierra",
+          "postal_code_patterns": ["28721"]
+        },
+        {
+          "name": "Redueña",
+          "postal_code_patterns": ["28721"]
+        },
+        {
+          "name": "El Vellón",
+          "postal_code_patterns": ["28722"]
+        },
+        {
+          "name": "Pedrezuela",
+          "postal_code_patterns": ["28723"]
+        },
+        {
+          "name": "Valdemanco",
+          "postal_code_patterns": ["28729"]
+        },
+        {
+          "name": "Navalafuente",
+          "postal_code_patterns": ["28729"]
+        },
+        {
+          "name": "Buitrago del Lozoya",
+          "postal_code_patterns": ["28730"]
+        },
+        {
+          "name": "Braojos",
+          "postal_code_patterns": ["28737"]
+        },
+        {
+          "name": "Gascones",
+          "postal_code_patterns": ["28737"]
+        },
+        {
+          "name": "Navarredonda y San Mamés",
+          "postal_code_patterns": ["28739"]
+        },
+        {
+          "name": "Gargantilla del Lozoya y Pinilla de Buitrago",
+          "postal_code_patterns": ["28739"]
+        },
+        {
+          "name": "Rascafría",
+          "postal_code_patterns": ["28740", "28741"]
+        },
+        {
+          "name": "Lozoya",
+          "postal_code_patterns": ["28742"]
+        },
+        {
+          "name": "Canencia",
+          "postal_code_patterns": ["28743"]
+        },
+        {
+          "name": "Garganta de los Montes",
+          "postal_code_patterns": ["28743"]
+        },
+        {
+          "name": "Alameda del Valle",
+          "postal_code_patterns": ["28749"]
+        },
+        {
+          "name": "Pinilla del Valle",
+          "postal_code_patterns": ["28749"]
+        },
+        {
+          "name": "San Agustín del Guadalix",
+          "postal_code_patterns": ["28750"]
+        },
+        {
+          "name": "La Cabrera",
+          "postal_code_patterns": ["28751"]
+        },
+        {
+          "name": "Lozoyuela-Navas-Sieteiglesias",
+          "postal_code_patterns": ["28752", "28753", "28754"]
+        },
+        {
+          "name": "La Acebeda",
+          "postal_code_patterns": ["28755"]
+        },
+        {
+          "name": "Horcajo de la Sierra-Aoslos",
+          "postal_code_patterns": ["28755"]
+        },
+        {
+          "name": "Somosierra",
+          "postal_code_patterns": ["28756"]
+        },
+        {
+          "name": "Tres Cantos",
+          "postal_code_patterns": ["28760"]
+        },
+        {
+          "name": "Soto del Real",
+          "postal_code_patterns": ["28791"]
+        },
+        {
+          "name": "Miraflores de la Sierra",
+          "postal_code_patterns": ["28792", "28793"]
+        },
+        {
+          "name": "Guadalix de la Sierra",
+          "postal_code_patterns": ["28794"]
+        },
+        {
+          "name": "Alcalá de Henares",
+          "postal_code_patterns": ["28801", "28802", "28803", "28804", "28805", "28806", "28807"]
+        },
+        {
+          "name": "Villalbilla",
+          "postal_code_patterns": ["28810"]
+        },
+        {
+          "name": "Corpa",
+          "postal_code_patterns": ["28811"]
+        },
+        {
+          "name": "Pezuela de las Torres",
+          "postal_code_patterns": ["28812"]
+        },
+        {
+          "name": "Valverde de Alcalá",
+          "postal_code_patterns": ["28812"]
+        },
+        {
+          "name": "Torres de la Alameda",
+          "postal_code_patterns": ["28813"]
+        },
+        {
+          "name": "Pozuelo del Rey",
+          "postal_code_patterns": ["28813"]
+        },
+        {
+          "name": "Daganzo de Arriba",
+          "postal_code_patterns": ["28814"]
+        },
+        {
+          "name": "Ribatejada",
+          "postal_code_patterns": ["28815"]
+        },
+        {
+          "name": "Fresno de Torote",
+          "postal_code_patterns": ["28815"]
+        },
+        {
+          "name": "Camarma de Esteruelas",
+          "postal_code_patterns": ["28816"]
+        },
+        {
+          "name": "Valdeavero",
+          "postal_code_patterns": ["28816"]
+        },
+        {
+          "name": "Los Santos de la Humosa",
+          "postal_code_patterns": ["28817"]
+        },
+        {
+          "name": "Santorcaz",
+          "postal_code_patterns": ["28818"]
+        },
+        {
+          "name": "Anchuelo",
+          "postal_code_patterns": ["28818"]
+        },
+        {
+          "name": "Coslada",
+          "postal_code_patterns": ["28821", "28822", "28823"]
+        },
+        {
+          "name": "San Fernando de Henares",
+          "postal_code_patterns": ["28830"]
+        },
+        {
+          "name": "Mejorada del Campo",
+          "postal_code_patterns": ["28840"]
+        },
+        {
+          "name": "Torrejón de Ardoz",
+          "postal_code_patterns": ["28850", "28851"]
+        },
+        {
+          "name": "Paracuellos de Jarama",
+          "postal_code_patterns": ["28860", "28861", "28862"]
+        },
+        {
+          "name": "Cobeña",
+          "postal_code_patterns": ["28863"]
+        },
+        {
+          "name": "Ajalvir",
+          "postal_code_patterns": ["28864"]
+        },
+        {
+          "name": "Meco",
+          "postal_code_patterns": ["28880"]
+        },
+        {
+          "name": "Loeches",
+          "postal_code_patterns": ["28890"]
+        },
+        {
+          "name": "Velilla de San Antonio",
+          "postal_code_patterns": ["28891"]
+        },
+        {
+          "name": "Getafe",
+          "postal_code_patterns": ["28901", "28902", "28903", "28904", "28905", "28906", "28907", "28909"]
+        },
+        {
+          "name": "Leganés",
+          "postal_code_patterns": ["2891#"]
+        },
+        {
+          "name": "Móstoles",
+          "postal_code_patterns": ["2893#", "28936"]
+        },
+        {
+          "name": "Fuenlabrada",
+          "postal_code_patterns": ["28936", "28941", "28942", "28943", "28944", "28945", "28946", "28947"]
+        },
+        {
+          "name": "Arroyomolinos",
+          "postal_code_patterns": ["28939"]
+        },
+        {
+          "name": "Batres",
+          "postal_code_patterns": ["28939", "28976"]
+        },
+        {
+          "name": "Moraleja de Enmedio",
+          "postal_code_patterns": ["28950"]
+        },
+        {
+          "name": "Humanes de Madrid",
+          "postal_code_patterns": ["28970"]
+        },
+        {
+          "name": "Griñón",
+          "postal_code_patterns": ["28971"]
+        },
+        {
+          "name": "Casarrubuelos",
+          "postal_code_patterns": ["28977"]
+        },
+        {
+          "name": "Cubas de la Sagra",
+          "postal_code_patterns": ["28978"]
+        },
+        {
+          "name": "Serranillos del Valle",
+          "postal_code_patterns": ["28979"]
+        },
+        {
+          "name": "Parla",
+          "postal_code_patterns": ["28981", "28982", "28983", "28984"]
+        },
+        {
+          "name": "Torrejón de Velasco",
+          "postal_code_patterns": ["28990"]
+        },
+        {
+          "name": "Torrejón de la Calzada",
+          "postal_code_patterns": ["28991"]
+        }
+      ],
+      "concurrent_shoppers": {
+        "min": 1,
+        "max": 10,
+        "default_value": 5
+      },
+      "max_orders": null,
+      "default_order_count": 25,
+      "existing_customer_ratio": 0.92,
+      "default_mode": "normal"
+    }
+  ]
+}

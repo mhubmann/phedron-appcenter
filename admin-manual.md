@@ -1,0 +1,297 @@
+# Phedron Order Manager & Shopper Simulation Platform — Administrator & Operations Manual
+
+This manual (`admin-manual.md`, `en-US` only) documents container orchestration, secrets management, TLS 1.3+ certificate lifecycle, Keycloak OIDC/OAuth2 authorization, external OMS CloudEvents gateway integration, CI/CD BOM attestations, and JSON profile contracts for administrators and platform operators.
+
+> **Security Note:** This administrator manual is intended for repository and operations personnel only and is not exposed inside the end-user web application. End-user instructions live in `user_manual.md` and the localized in-app language packs.
+
+---
+
+### Quick Start
+
+Before starting, copy `.env.example` to `.env` and replace the placeholder
+PostgreSQL, Keycloak, OMS, and CloudEvents values. `POSTGRES_DSN` must match the
+database credentials and use the Compose service name `postgres`.
+
+Generate local TLS files and start the stack:
+
+```sh
+./certs/generate-dev-certs.sh
+docker compose up --build -d
+```
+
+For RHEL/Podman, use `podman compose up --build -d`. The PWA is exposed on
+`https://localhost:8080` and the backend API on `https://localhost:8443` by
+default. Use `docker compose ps` or `podman compose ps` to verify the services.
+Stop the stack with `down`; add `-v` only when the persisted PostgreSQL volume
+should also be deleted.
+
+## 1. Container Architecture & RHEL 10.3 (Podman) Deployment
+
+The platform runs as four standard OCI containers orchestrated via `docker-compose.yml` (compatible with `podman compose` on RHEL 10.3):
+
+| Service | Image / Build | Port | Purpose |
+| :--- | :--- | :--- | :--- |
+| `postgres` | `docker.io/library/postgres:16-alpine` | `5432` (internal) | Stores `area_profiles`, `business_profiles`, `articles`, synthetic/reused `customers`, and `simulation_runs`. |
+| `db-grpc` | `ghcr.io/<owner>/<repo>-db-grpc:latest` | `50051` (internal HTTP/2 gRPC) | High-performance async `grpc.aio` + Protobuf data gateway backed by a persistent `asyncpg` pool to PostgreSQL and JSON profile synchronization. |
+| `backend` | `ghcr.io/<owner>/<repo>-backend:latest` | `8443` (HTTPS) | FastAPI control API, Keycloak JWT/UserInfo authorizer, and concurrent virtual shopper engine (internal **gRPC/Protobuf** to `db-grpc`; external **REST/JSON** to OMS). |
+| `frontend` | `ghcr.io/<owner>/<repo>-frontend:latest` | `8080` (HTTP/Nginx) | Installable React PWA with startup runtime environment injection (`/env-config.js`). |
+
+### Internal gRPC vs. External REST/JSON Transport
+
+- **External OMS Gateway:** Calls configurable order-planning, order-confirmation, and reservation-abort endpoints over HTTPS **REST with JSON payloads** and CloudEvents headers.
+- **Internal Database Layer:** Because PostgreSQL natively communicates via its binary wire protocol rather than gRPC directly, `db-grpc` sits directly in front of PostgreSQL with a warm `asyncpg` connection pool and exposes typed **HTTP/2 binary Protobuf gRPC** RPCs (`phedron.db.v1.PhedronDatabaseService`) to the backend.
+- **Normalized Customer Domain Model (`Customer` 1.0.1):** PostgreSQL stores immutable unique `customer_no` (`^[A-Za-z0-9_-]{1,64}$`), `customer_type` (`PRIVATE`, `BUSINESS`, `GOVERNMENTAL`), `customer_classification` (`AX`–`CZ`), `region_profiles` (`JSONB`), and `0..N` child rows in `customer_addresses` (`firstName`, `lastName`, `street`, `houseNo`, `postalCode`, `placeName`, `country`, optional `geoLocation` latitude/longitude, `addressDetail`, `instructions`). Exposed internally over gRPC (`CreateCustomer`, `GetCustomerByNo`, `ListCustomers`, `PickEligibleCustomers`) and via authenticated REST endpoints (`POST /api/customers` returning `201`/`400`/`409`, `GET /api/customers/{customerNo}` returning `200`/`404`).
+
+### SELinux & Volume Mounts on RHEL 10.3
+
+All bind-mounted host volumes in `docker-compose.yml` use the `:Z` (or `:ro,Z`) SELinux relabeling suffix so rootless Podman containers can read/write safely under enforcing SELinux:
+
+- `./db/init.sql:/docker-entrypoint-initdb.d/init.sql:Z` — Initializes tables and seeds `Madrid`, `London`, `Vienna`, `Ciudad de México`, ISIC-classified Business Profiles (`E-com: Food`, `E-com: Fashion`, `Wholesale: Pharma`, `Wholesale: Cash'n'Carry`), plus 81 temperature-classified catalog articles on first database start.
+- `${HOST_CERTS_DIR:-./certs}:/etc/phedron/certs:ro,Z` — Mounts the TLS certificate and private key read-only into `backend` and `db-grpc`.
+- `${HOST_PROFILES_DIR:-./backend/config}:/etc/phedron/config:ro,Z` — Mounts per-country region configs (`regions/*.json`) and per-ISIC-division business configs (`businesses/*.json`) read-only into `db-grpc` and `backend`.
+
+### Runtime Configuration Without Rebuilding
+
+All containers read settings from `.env` / container environment variables:
+
+- **DB Gateway (`db-grpc`):** Reads `POSTGRES_DSN` (or secret fallback), `POSTGRES_POOL_*`, `DB_GRPC_*`, and hot-syncs all `*.json` files directly under `REGION_PROFILES_DIR` and `BUSINESS_PROFILES_DIR` into PostgreSQL whenever modified.
+- **Backend:** Reads environment variables and secret mounts at startup via Pydantic `Settings` and routes all persistence calls through `DB_GRPC_TARGET`.
+- **Frontend PWA:** `/frontend/docker-entrypoint.sh` generates `/usr/share/nginx/html/env-config.js` (`window.__ENV__`) every time the container starts, allowing a single pre-built `ghcr.io` image to move across DEV, QA, Staging, and Production without rebuilding.
+
+| Variable | Default / Example | Description |
+| :--- | :--- | :--- |
+| `GITHUB_OWNER` / `GITHUB_REPO` | `org` / `order-manager-simulator` | Selects `ghcr.io/<owner>/<repo>-{backend,db-grpc,frontend}:latest` images in `docker-compose.yml`. |
+| `POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_DB` | `oms_sim` / `...` / `order_simulator` | PostgreSQL container credentials and database name. |
+| `POSTGRES_DSN` / `POSTGRES_DSN_FILE` | `postgresql+asyncpg://...` / *(empty)* | PostgreSQL connection string used by `db-grpc` (leave `POSTGRES_DSN` empty to resolve from `POSTGRES_DSN_FILE` or container secrets store). |
+| `POSTGRES_POOL_MIN_SIZE` / `POSTGRES_POOL_MAX_SIZE` | `5` / `30` | Minimum and maximum pooled connections held by `db-grpc` against PostgreSQL. |
+| `DB_GRPC_TARGET` / `DB_GRPC_PORT` | `db-grpc:50051` / `50051` | Internal HTTP/2 gRPC target address and listening port for PostgreSQL operations. |
+| `DB_GRPC_TLS_ENABLED` / `DB_GRPC_TLS_CA_FILE` | `false` / *(empty)* | Enables TLS on internal gRPC channel between `backend` and `db-grpc`. |
+| `SECRETS_DIR` | `/run/secrets` | Directory scanned for file-mounted container secrets when secret env vars are kept empty. |
+| `HOST_PROFILES_DIR` | `./backend/config` | Host folder containing JSON profile configs mounted into `/etc/phedron/config:ro,Z`. |
+| `REGION_PROFILES_DIR` | `/etc/phedron/config/regions` | Directory of region config files; all `*.json` files directly under this directory (`at.json`, `es.json`, `gb.json`, `mx.json`, etc.) are loaded into PostgreSQL. |
+| `BUSINESS_PROFILES_DIR` | `/etc/phedron/config/businesses` | Directory of business config files; all `*.json` files directly under this directory (`retail-div47.json`, `wholesale-div46.json`, etc.) are loaded into PostgreSQL. |
+| `API_BASE_URL` | `https://localhost:8443` | Backend HTTPS URL injected into the PWA via `/env-config.js`. |
+| `CORS_ORIGINS` | `https://localhost:8080,http://localhost:8080` | Comma-separated allowed origins for FastAPI CORS middleware. |
+| `BACKEND_PORT` / `FRONTEND_PORT` | `8443` / `8080` | Host port mappings exposed by Podman / Docker Compose. |
+
+### Automated SBOM + AI-BOM, Container Attestations & Immutable Release `bom.json`
+
+Every build run in `.github/workflows/build-and-push.yml` produces a unified **CycloneDX v1.6** document combining the container software inventory (**SBOM**) and AI/synthetic-data inventory (**AI-BOM**):
+
+- **Per-Container SBOM + AI-BOM & OCI Attestations:** Syft (`anchore/sbom-action`) scans each pushed GHCR image digest (`backend`, `db-grpc`, `frontend`), and `.github/scripts/generate_bom.py` enriches it with AI-BOM metadata (`machine-learning-model` cards, AI SDK discovery, `Faker` stochastic shopper generators, and profile dataset hashes). GitHub Actions attaches both the CycloneDX BOM (`actions/attest-sbom@v4`) and SLSA build provenance (`actions/attest-build-provenance@v4`) directly to each container digest in `ghcr.io`.
+- **Unified `bom.json` & Immutable Release Assets:** The downstream `finalize-bom-release` job merges all three service BOMs into a single `bom.json` + `bom.json.sha256` artifact. On version tags (`v*`) or published GitHub Releases, it uploads `bom.json` and `bom.json.sha256` **without overwrite (`--clobber` disabled)** and refuses to replace an existing asset so release BOMs remain immutable.
+- **Verification:** Verify container attestations via `gh attestation verify oci://ghcr.io/<owner>/<repo>-backend:latest --owner <owner>` and verify release downloads via `sha256sum -c bom.json.sha256`.
+
+---
+
+## 2. Secrets Management (.env, Podman & Kubernetes)
+
+Backend and data-gateway secrets—such as `OMS_CLIENT_SECRET` (in `backend`) and `POSTGRES_DSN` (in `db-grpc`)—support both **plaintext `.env` input** for quick local development and **container secrets store fallback** for production Podman and Kubernetes deployments.
+
+### Resolution Order & Behavior
+
+1. **Plaintext `.env` or Environment Variable:** If `OMS_CLIENT_SECRET` (or `POSTGRES_DSN`) has a non-empty value in `.env` or the container environment (including Kubernetes `secretKeyRef` env injection or `podman run --secret ...,type=env`), the service uses that value directly.
+2. **Explicit `*_FILE` Path (when `.env` value is empty or omitted):** If the plaintext variable is kept empty (e.g., `OMS_CLIENT_SECRET=` in `.env`) and `OMS_CLIENT_SECRET_FILE` (or `POSTGRES_DSN_FILE`) is set, the container reads that file and strips trailing newlines.
+3. **Container Secrets Store Fallback (`SECRETS_DIR`):** If both the plaintext variable and `*_FILE` are empty, the service searches `SECRETS_DIR` (default `/run/secrets`) and `/var/run/secrets` for any of:
+   - Exact uppercase name: `OMS_CLIENT_SECRET` (or `POSTGRES_DSN`)
+   - Lowercase snake_case name: `oms_client_secret` (or `postgres_dsn`)
+   - Lowercase kebab-case name: `oms-client-secret` (or `postgres-dsn`)
+4. **Fail-Fast Validation:** If no non-empty secret is resolved across `.env`, environment variables, `*_FILE`, or the container secrets store, startup aborts immediately with an explicit configuration error. Secret fields are excluded from `repr(settings)` so they are not exposed in diagnostic object dumps.
+
+### Podman Secrets Store (RHEL 10.3 / `podman secret` & Compose)
+
+Keep `OMS_CLIENT_SECRET=` empty in `.env` so Podman supplies the credential at `/run/secrets/oms_client_secret`.
+
+- **Create a secret** *(use `printf '%s'` to avoid trailing newlines and shell history expansion)*:
+
+```bash
+printf '%s' 'your-oms-client-secret' | podman secret create oms_client_secret -
+```
+
+- **Attach to containers:**
+  - *Single container (`podman run`):* pass `--secret oms_client_secret` (mounts `/run/secrets/oms_client_secret`) or `--secret oms_client_secret,type=env,target=OMS_CLIENT_SECRET`.
+  - *Compose (`docker-compose.yml`):* add `secrets: [oms_client_secret]` under `services.backend` and uncomment the top-level `secrets:` block at the bottom of `docker-compose.yml`, then run `podman compose up -d`.
+- **Modify (rotate) a secret:** Podman secrets are immutable once created. Replace the secret (or create a versioned name such as `oms_client_secret_v2` and update the target mount to `oms_client_secret`) and recreate the container so `backend` loads the updated credential:
+
+```bash
+podman secret rm oms_client_secret
+printf '%s' 'your-new-oms-client-secret' | podman secret create oms_client_secret -
+podman compose up -d --force-recreate backend
+```
+
+- **Remove a secret:** Detach it from `services.backend` (or remove the container) first, then delete the stored secret:
+
+```bash
+podman secret rm oms_client_secret
+```
+
+### Kubernetes Secrets (`kubectl`)
+
+In Kubernetes, leave `OMS_CLIENT_SECRET` omitted or empty in ConfigMaps/`.env` and inject the `Secret` either via `volumeMounts` at `/run/secrets` (auto-detected by `SECRETS_DIR=/run/secrets`) or via `envFrom` / `valueFrom.secretKeyRef`.
+
+- **Create a secret:**
+
+```bash
+kubectl create secret generic phedron-secrets \
+  --from-literal=OMS_CLIENT_SECRET='your-oms-client-secret'
+```
+
+- **Mount or inject into the `backend` Pod spec:** Mount the secret volume at `/run/secrets` (so `/run/secrets/OMS_CLIENT_SECRET` is picked up automatically) or reference `secretKeyRef` under `env:`.
+- **Modify (rotate) a secret:** Re-apply the Secret manifest and restart the deployment so running Pods pick up the new value:
+
+```bash
+kubectl create secret generic phedron-secrets \
+  --from-literal=OMS_CLIENT_SECRET='your-new-oms-client-secret' \
+  --dry-run=client -o yaml | kubectl apply -f -
+kubectl rollout restart deployment/phedron-backend
+```
+
+- **Remove a secret:** Remove the `secretKeyRef` or `volumes`/`volumeMounts` reference from the Deployment first so new Pods do not fail scheduling, then delete the Secret:
+
+```bash
+kubectl delete secret phedron-secrets
+```
+
+---
+
+## 3. TLS 1.3+ Certificates & Runtime Certificate Exchange
+
+The backend serves HTTPS via `python -m app.server` on port `8443` and enforces **TLS 1.3 or higher** by default (`TLSVersion.TLSv1_3`, omitting TLS 1.2 unless explicitly overridden).
+
+### Certificate Environment Variables
+
+| Variable | Default | Description |
+| :--- | :--- | :--- |
+| `APP_ENV` | `production` | Runtime environment (`production`, `staging`, `test`, `dev`). |
+| `HOST_CERTS_DIR` | `./certs` | Host directory mounted to `/etc/phedron/certs:ro,Z` in the backend container. |
+| `TLS_ENABLED` | `true` | Enables HTTPS listener on the backend server. |
+| `TLS_CERT_FILE` | `/etc/phedron/certs/tls.crt` | Path inside the container to the PEM server certificate (or full chain). |
+| `TLS_KEY_FILE` | `/etc/phedron/certs/tls.key` | Path inside the container to the PEM private key. |
+| `TLS_CA_FILE` | *(empty)* | Optional CA chain file loaded into the server TLS context. |
+| `TLS_EXTRA_CA_BUNDLE` | *(empty)* | Optional CA bundle or self-signed peer certificate trusted for outbound HTTPS calls (Keycloak & OMS). |
+| `TLS_ALLOW_TLS12` | `false` | Set `true` only if legacy peers cannot negotiate TLS 1.3. |
+| `TLS_SKIP_ISSUER_VALIDATION` | `false` | Disables outbound certificate/issuer verification. **Strictly forbidden** when `APP_ENV=production` (startup fails fast if enabled outside `test`, `staging`, or `dev`). |
+| `TLS_RELOAD_INTERVAL_SECONDS` | `5.0` | Interval for polling mounted certificate files for runtime rotation. |
+
+### Zero-Restart Runtime Certificate Exchange
+
+1. Replace `tls.crt` / `tls.key` (or `TLS_EXTRA_CA_BUNDLE`) in the mounted host `./certs` directory.
+2. Within `TLS_RELOAD_INTERVAL_SECONDS` (or immediately on `podman kill -s HUP oms-sim-backend`), `RuntimeTLSManager` validates the new certificate/key pair into a fresh `ssl.SSLContext`.
+3. Every new TLS handshake receives the updated context atomically via `sni_callback`, while in-flight requests finish cleanly without dropping connections.
+4. For local test/staging setups, run `./certs/generate-dev-certs.sh` to generate a self-signed ECDSA P-256 certificate in `./certs/`.
+
+---
+
+## 4. Keycloak Authentication, UserInfo Permissions & Session Lifecycle
+
+User access uses **OIDC (Authorization Code Flow + PKCE)** for authentication and **OAuth2 Bearer tokens** for authorization. **No user PII or permission profiles are persisted** in browser localStorage, IndexedDB, or PostgreSQL—user data remains strictly transient in memory.
+
+### Keycloak & Session Variables
+
+| Variable | Example | Description |
+| :--- | :--- | :--- |
+| `KEYCLOAK_URL` | `https://sso.example.com` | Base URL of the self-hosted Keycloak server. |
+| `KEYCLOAK_REALM` | `order-manager` | Keycloak realm name. |
+| `KEYCLOAK_CLIENT_ID` | `order-manager-pwa` | Public OIDC PKCE client ID used by the PWA and verified (`azp`/`aud`) by the backend. |
+| `KEYCLOAK_AUDIENCE` | `order-manager-pwa` | Optional explicit `aud` claim check on backend JWT verification. |
+| `ORDER_MANAGER_RESOURCE_ID` | `order-manager` | Client/application resource key inspected in Keycloak UserInfo `resource_access`. |
+| `ORDER_MANAGER_ROLE` | `operator` | Required permission profile role for Order Manager access. |
+| `SESSION_IDLE_TIMEOUT_SECONDS` | `900` | Inactivity timeout (seconds) before tokens are revoked and the session terminates. |
+
+### Group-to-Role Orchestration via UserInfo (Not ID Token)
+
+- Permissions are **queried from Keycloak's `/protocol/openid-connect/userinfo` endpoint** by both the PWA and the FastAPI backend—never extracted from ID tokens.
+- In Keycloak, map your user groups to the **`operator`** role under the `order-manager` client (or `KEYCLOAK_CLIENT_ID`) and enable the UserInfo mapper so `resource_access.<resource>.roles` (or `roles` / `permissions`) includes `operator`.
+- Users without the `operator` role are denied access (`403 Forbidden` on API calls and an Access Restricted screen in the UI).
+
+### Active Refresh, Inactivity Revocation & Logout
+
+- **Active Sessions:** While the user interacts with the PWA (`pointerdown`, `keydown`, `scroll`, `touchstart`), OAuth2 access tokens are refreshed proactively **45 seconds** before expiry and UserInfo permissions are re-verified.
+- **Inactivity Termination:** When idle time reaches `SESSION_IDLE_TIMEOUT_SECONDS`, the PWA revokes tokens at Keycloak's `/protocol/openid-connect/revoke` endpoint, sends a `/logout` signal, clears all transient memory state, and displays a Session Terminated prompt.
+- **Manual Log Out:** Clicking **Log Off** in the user menu clears transient state, revokes the refresh token, and redirects through Keycloak's OIDC end-session endpoint.
+
+---
+
+## 5. External OMS Gateway, CloudEvents Headers & Protocol Rules
+
+The backend communicates with the external **OMS REST Gateway** using an async-safe singleton `OMSTokenManager` (OAuth2 `client_credentials`, proactive refresh 45 seconds before expiry). Internal target endpoints, header names, and CloudEvents `ce-type` identifiers are non-hardcoded and configured purely at deployment time via private environment variables.
+
+### OMS & Credential Variables
+
+| Variable | Description |
+| :--- | :--- |
+| `OMS_API_BASE_URL` | Internal OMS gateway base URL (e.g., `https://oms.internal.example.com/v9`; supply real internal endpoints via private `.env` / deployment secrets only). |
+| `OMS_OAUTH_TOKEN_URL` | Internal OAuth2 token endpoint for client-credentials authentication (e.g., `https://sso.internal.example.com/realms/oms/protocol/openid-connect/token`). |
+| `OMS_CLIENT_ID` / `OMS_CLIENT_SECRET` | External OMS OAuth2 client credentials (backend only; never exposed to browser). Keep `OMS_CLIENT_SECRET=` empty in `.env` to load from `OMS_CLIENT_SECRET_FILE` or the Podman/Kubernetes secrets store (see Section 2). |
+| `OMS_CLIENT_SECRET_FILE` | Optional explicit path to a file containing `OMS_CLIENT_SECRET` when not passed in `.env` or `/run/secrets`. |
+| `OMS_OAUTH_SCOPE` | Space-separated OAuth2 scopes (e.g., `openid email profile`). |
+| `OMS_CLIENT_NO` | Warehouse client identifier sent in order and confirmation/abort payloads. |
+| `OMS_BUSINESS_CASE_NO` | Order business case identifier sent in order payloads. |
+| `OMS_PLANNING_PATH` / `OMS_CONFIRM_PATH` / `OMS_ABORT_PATH` | Configurable relative HTTP paths for planning (`/orders/plan`), confirmation (`/orders/confirm`), and abort (`/orders/abort`) calls. Override privately in `.env` for internal target contracts. |
+| `OMS_REQUEST_TIMEOUT_SECONDS` | HTTP request timeout in seconds (`30.0` default). |
+
+### Standard & Configurable Custom HTTP Headers
+
+Every request sent by `OMSClient` includes standard HTTP and CloudEvents envelope headers plus any arbitrary custom headers configured via `OMS_CUSTOM_HEADERS` (or mounted via `OMS_CUSTOM_HEADERS_FILE` / container secrets store `/run/secrets/oms_custom_headers` when `OMS_CUSTOM_HEADERS=` is empty):
+
+| Header / Setting | Source | Description |
+| :--- | :--- | :--- |
+| `Authorization` / `Content-Type` / `Accept` | `OMSTokenManager` / Fixed | OAuth2 `Bearer` token and `application/json` content negotiation (cannot be overridden by custom headers). |
+| `ce-id` | Auto-generated UUID v4 | Unique UUID identifying each HTTP request event. |
+| `ce-source` | `OMS_CE_SOURCE` | Event producer URI (default `urn:phedron:order-simulator`; omitted if empty). |
+| `ce-time` | Auto UTC ISO-8601 | Request timestamp in UTC. |
+| `ce-type` | `OMS_CE_TYPE_PLANNING`, `OMS_CE_TYPE_CONFIRM`, `OMS_CE_TYPE_ABORT` | Configurable CloudEvents message type per endpoint operation (omitted if empty). |
+| Custom HTTP headers | `OMS_CUSTOM_HEADERS` / `OMS_CUSTOM_HEADERS_FILE` | Arbitrary key/value pairs applied to every OMS request, supplied either as a JSON object (`{"X-Header":"value"}`, list values joined with `,`) or semicolon/newline-delimited `Header=Value` pairs. Values are excluded from `repr(settings)`. |
+
+### Background Scheduler Variables
+
+| Variable | Default | Description |
+| :--- | :--- | :--- |
+| `SCHEDULER_ENABLED` | `false` | Enables periodic automatic simulation runs in the backend. |
+| `SCHEDULER_INTERVAL_SECONDS` | `300` | Seconds between scheduled simulation runs. |
+| `SCHEDULER_AREA_PROFILE_ID` | `1` | Region profile ID used by scheduled runs. |
+| `SCHEDULER_BUSINESS_PROFILE_CODE` | `ecom_food` | Business profile code used by scheduled runs. |
+| `SCHEDULER_CONCURRENCY` | `5` | Concurrency target (clamped to the selected region profile's `min`/`max`) for scheduled runs. |
+
+### Virtual Shopper Protocol & HTTP Response Control Rules
+
+1. **Initial Discovery (Planning Endpoint):** Sends line 1 with `customerOrderNo` omitted, no `selectedTimeSlot`, and no `reservationNo`. Expects `ALTERNATIVE_TIMESLOTS`; filters for slots where `available === true`, sorts chronologically, and picks the **earliest eligible slot** (or abandons immediately if none are available).
+2. **Reservation Lock (Planning Endpoint):** Sends line 1 with the chosen `selectedTimeSlot` (still without `reservationNo`). Once `OK` is returned, the returned `reservationNo` is carried on every subsequent planning call.
+3. **Shopping Loop & Conflict Reaction:** Adds remaining basket lines sequentially; on mid-basket `ALTERNATIVE_TIMESLOTS`, randomly executes **Undo Last Modification** (`order_lines > 1`), **Switch Timeslot**, or **Abort Reservation** (via `OMS_ABORT_PATH`).
+4. **Checkout (Confirmation Endpoint):** Converts the reserved basket into a confirmed customer order via `OMS_CONFIRM_PATH`.
+
+| HTTP Status | Backend Action | Effect on Counters |
+| :--- | :--- | :--- |
+| `400` | Immediate abort intervention (calls `OMS_ABORT_PATH` if a reservation exists). | Increments **Aborted / Abandoned**. |
+| `401`, `403` | Obtains a fresh OAuth2 token (deduplicated across concurrent shoppers) and retries up to **3 times**. | Increments **Failed** if retries exhaust. |
+| `408`, `5xx` | Exponential-backoff delayed retries (refreshing token if needed) up to **3 times**. | Increments **Failed** if retries exhaust. |
+| Other `4xx` | Immediately abandons the order (quietly releases any reservation). | Increments **Failed**. |
+
+---
+
+## 6. JSON Region & Business Profiles
+
+Simulation behavior is driven by two hot-synced JSON config directories mounted under `/etc/phedron/config`:
+
+### Region Profiles (Per-Country `regions/*.json` or Single JSON)
+
+Region profiles follow the **`regionprofile.v1`** Protobuf contract (`RegionProfile`, `AllowedCity`, `ConcurrentShoppers`, `DeliveryMode`, and `RegionProfileService` RPCs `GetRegionProfile`, `ListRegionProfiles`, and `UpsertRegionProfile` on `db-grpc`):
+
+- **Directory Scanning (`REGION_PROFILES_DIR`):** `db-grpc` automatically loads and hot-syncs **all `*.json` files laying directly under `REGION_PROFILES_DIR`** (default `/etc/phedron/config/regions`: `at.json` for Vienna, `es.json` for Madrid & surrounding municipalities, `gb.json` for London, `mx.json` for Ciudad de México & Valley of Mexico municipalities; subdirectories are ignored). Each `.json` file may contain `{ "version": "1.0", "profiles": [...] }`, a JSON array `[...]`, or a single profile object, provided profile `code` values remain unique across the directory.
+- **Per-City Containment (`allowed_cities`):** Each entry in `allowed_cities` defines `{ "name": "<city>", "postal_code_patterns": [...] }` (`#` digit, `?` uppercase letter), guaranteeing reused and newly generated Faker customers strictly match both that municipality and that municipality's exact postal patterns.
+- **Concurrent Shoppers (`concurrent_shoppers`):** Per-region `{ "min", "max", "default_value" }` bounds controlling the UI slider and enforced by the backend API.
+- **Max Orders (`max_orders`):** `optional int64` cap (`null` = unlimited, `0` = orders disabled, or positive integer).
+- **Default Delivery Mode (`default_mode`):** `fast` (`0s`), `normal` (`2–12s`), or `slow` (`12–30s`).
+
+### Business Profiles (Per-ISIC-Division `businesses/*.json` or Single JSON)
+
+Business profiles follow the **`supplychain.config.v1` (`v1.1`)** Protobuf contract (`BusinessProfilesConfig`, `BusinessProfile`, `ProfileType`, `IsicDivisionName`, `ChannelType`, `TemperatureContribution`, and `TemperatureClass` enum) and are organized by **ISIC Trade Division** under `/etc/phedron/config/businesses/`:
+
+- **Per-Division Split (`businesses/*.json`):**
+  - `retail-div47.json` (ISIC Division `47` — `RETAIL`): `ecom_food` (**E-com: Food**, ISIC `4711`, `B2C`, avg `14` lines `+15%`, Ambient `45%` / Chilled `35%` / Frozen `20%`) and `ecom_fashion` (**E-com: Fashion**, ISIC `4771`, `B2C`, avg `3` lines `+25%`, Ambient `100%`).
+  - `wholesale-div46.json` (ISIC Division `46` — `WHOLESALE`): `wholesale_pharma` (**Wholesale: Pharma**, ISIC `4649`, `B2B`, avg `25` lines `+15%`, Ambient `70%` / Chilled `25%` / Frozen `5%`) and `wholesale_cash_and_carry` (**Wholesale: Cash'n'Carry**, ISIC `4630`, `B2B`, avg `35` lines `+20%`, Ambient `50%` / Chilled `30%` / Frozen `20%`).
+- **ISIC Classification & Channel (`profile_type`):** Captures `isic_division_name` (`RETAIL` or `WHOLESALE`), 2-digit `isic_division_code` (`47` or `46`), official 4-digit `isic_subdivision_code` & `isic_subdivision_name`, and commercial `channel_type` (`B2B`, `B2C`, or `OMNI`). When generating new Faker customers, `channel_type` weights synthetic `customerType` (`B2B` favors `BUSINESS`, `B2C` favors `PRIVATE`, `OMNI` mixes `PRIVATE`/`BUSINESS`/`GOVERNMENTAL`).
+- **Article Filtering (`article_categories`):** Only active catalog articles matching the profile's configured categories are eligible for shopper baskets.
+- **Average Order Lines (`average_order_lines`):** Target mean number of order lines per customer order.
+- **Outlier Exceed Percentage (`outlier_exceed_percentage`, default `10%`):** Upper-tail outlier cap above the average. For example, an average of `30` lines with `50%` configured allows outlier orders up to `45` lines. Computed line counts are always rounded to a **natural number (`>= 1`)**.
+- **Temperature Contribution (`temperature_contribution`):** Optional list of `{ "temperature_class", "contribution_factor" }` entries (`contribution_factor` in `1..100`, total `<= 100`) spanning `AMBIENT`, `CHILLED`, `FROZEN`, `CONTROLLED_ROOM`, and `DEEP_FROZEN`. When omitted or empty, articles are assigned arbitrarily across temperature zones; if the sum is under `100`, the remaining share is allocated across all eligible zones.

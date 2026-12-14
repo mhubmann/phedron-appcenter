@@ -1,0 +1,56 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --font-display: 'Plus Jakarta Sans', 'Noto Sans JP', 'Noto Sans Hebrew', system-ui, -apple-system, sans-serif;
+    --font-sans: 'DM Sans', 'Noto Sans JP', 'Noto Sans Hebrew', system-ui, -apple-system, sans-serif;
+    --font-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, monospace;
+    --ui-font-scale: 1;
+
+    --phedron-ground: #f6f8fa;
+    --phedron-surface: #ffffff;
+    --phedron-petrol: #edf2f7;
+    --phedron-border: #d5dfe9;
+    --phedron-cyan: #0891b2;
+    --phedron-aqua: #0e7490;
+    --phedron-ink: #070c12;
+  }
+
+  html.dark {
+    --phedron-ground: #060a0f;
+    --phedron-surface: #0b121b;
+    --phedron-petrol: #101b27;
+    --phedron-border: #1a2b3c;
+    --phedron-cyan: #22d3ee;
+    --phedron-aqua: #67e8f9;
+    --phedron-ink: #ffffff;
+  }
+
+  html {
+    font-size: calc(clamp(14.5px, 0.25vw + 12.5px, 16.5px) * var(--ui-font-scale, 1));
+  }
+
+  body {
+    font-family: var(--font-sans);
+    background-color: var(--phedron-ground);
+    color: var(--phedron-ink);
+  }
+
+  h1, h2, h3, h4 {
+    font-family: var(--font-display);
+  }
+
+  code, pre, .font-mono {
+    font-family: var(--font-mono);
+  }
+
+  ::selection {
+    background-color: rgba(34, 211, 238, 0.25);
+    color: inherit;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}

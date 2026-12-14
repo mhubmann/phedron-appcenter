@@ -1,0 +1,68 @@
+{
+  "version": "1.1",
+  "profiles": [
+    {
+      "code": "ecom_food",
+      "name": "E-com: Food",
+      "description": "Direct-to-consumer online grocery assortment covering fresh produce, chilled dairy, bakery, pantry staples, and frozen goods.",
+      "profile_type": {
+        "isic_division_name": "RETAIL",
+        "isic_division_code": 47,
+        "isic_subdivision_name": "Retail sale in non-specialized stores with food, beverages or tobacco predominating",
+        "isic_subdivision_code": 4711,
+        "channel_type": "B2C"
+      },
+      "article_categories": [
+        "Dairy & Chilled",
+        "Bakery",
+        "Pantry",
+        "Beverages",
+        "Fresh & Seafood",
+        "Fresh Produce"
+      ],
+      "average_order_lines": 14,
+      "outlier_exceed_percentage": 15,
+      "temperature_contribution": [
+        {
+          "temperature_class": "AMBIENT",
+          "contribution_factor": 45
+        },
+        {
+          "temperature_class": "CHILLED",
+          "contribution_factor": 35
+        },
+        {
+          "temperature_class": "FROZEN",
+          "contribution_factor": 20
+        }
+      ]
+    },
+    {
+      "code": "ecom_fashion",
+      "name": "E-com: Fashion",
+      "description": "Direct-to-consumer online apparel, footwear, and seasonal fashion accessories.",
+      "profile_type": {
+        "isic_division_name": "RETAIL",
+        "isic_division_code": 47,
+        "isic_subdivision_name": "Retail sale of clothing, footwear and leather articles in specialized stores",
+        "isic_subdivision_code": 4771,
+        "channel_type": "B2C"
+      },
+      "article_categories": [
+        "Apparel & Tops",
+        "Bottoms & Outerwear",
+        "Footwear",
+        "Leather Goods & Bags",
+        "Seasonal Accessories"
+      ],
+      "average_order_lines": 3,
+      "outlier_exceed_percentage": 25,
+      "temperature_contribution": [
+        {
+          "temperature_class": "AMBIENT",
+          "contribution_factor": 100
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,75 @@
+{
+  "version": "1.1",
+  "profiles": [
+    {
+      "code": "wholesale_pharma",
+      "name": "Wholesale: Pharma",
+      "description": "Business-to-business pharmaceutical distribution supplying pharmacies, clinics, and hospitals with medications and medical devices.",
+      "profile_type": {
+        "isic_division_name": "WHOLESALE",
+        "isic_division_code": 46,
+        "isic_subdivision_name": "Wholesale of other household goods (pharmaceutical and medical goods)",
+        "isic_subdivision_code": 4649,
+        "channel_type": "B2B"
+      },
+      "article_categories": [
+        "Prescription Medications",
+        "Over-the-Counter (OTC)",
+        "Cold-Chain Biologics",
+        "Dermocosmetics",
+        "Medical Supplies & Devices"
+      ],
+      "average_order_lines": 25,
+      "outlier_exceed_percentage": 15,
+      "temperature_contribution": [
+        {
+          "temperature_class": "AMBIENT",
+          "contribution_factor": 70
+        },
+        {
+          "temperature_class": "CHILLED",
+          "contribution_factor": 25
+        },
+        {
+          "temperature_class": "FROZEN",
+          "contribution_factor": 5
+        }
+      ]
+    },
+    {
+      "code": "wholesale_cash_and_carry",
+      "name": "Wholesale: Cash'n'Carry",
+      "description": "Business-to-business bulk food, beverage, and hospitality supply distribution for restaurants, caterers, and independent grocers.",
+      "profile_type": {
+        "isic_division_name": "WHOLESALE",
+        "isic_division_code": 46,
+        "isic_subdivision_name": "Wholesale of food, beverages and tobacco",
+        "isic_subdivision_code": 4630,
+        "channel_type": "B2B"
+      },
+      "article_categories": [
+        "Bulk Dry & Canned Goods",
+        "Chilled Dairy & Meats",
+        "Frozen Foodservice",
+        "Beverages & Spirits",
+        "Packaging & Disposables"
+      ],
+      "average_order_lines": 35,
+      "outlier_exceed_percentage": 20,
+      "temperature_contribution": [
+        {
+          "temperature_class": "AMBIENT",
+          "contribution_factor": 50
+        },
+        {
+          "temperature_class": "CHILLED",
+          "contribution_factor": 30
+        },
+        {
+          "temperature_class": "FROZEN",
+          "contribution_factor": 20
+        }
+      ]
+    }
+  ]
+}

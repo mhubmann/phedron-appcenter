@@ -1,0 +1,97 @@
+syntax = "proto3";
+
+package supplychain.config.v1;
+
+option java_multiple_files = true;
+option java_package = "com.example.supplychain.config.v1";
+option go_package = "example.com/supplychain/config/v1;configv1";
+
+// Root configuration container holding business profiles.
+message BusinessProfilesConfig {
+  // Configuration schema/content version (e.g., "1.1").
+  string version = 1;
+
+  // List of configured business profiles.
+  repeated BusinessProfile profiles = 2;
+}
+
+// Defines assortment characteristics, ISIC classification, and order parameters.
+message BusinessProfile {
+  // Unique machine-readable identifier (e.g., "ecom_food", "wholesale_pharma").
+  string code = 1;
+
+  // Human-readable display name.
+  string name = 2;
+
+  // Summary of the assortment covered by this profile.
+  string description = 3;
+
+  // ISIC classification and sales channel metadata.
+  ProfileType profile_type = 4;
+
+  // Recommended 3 to 6 product categories for the assortment.
+  repeated string article_categories = 5;
+
+  // Typical number of line items per order.
+  int32 average_order_lines = 6;
+
+  // Percentage threshold above average_order_lines before flagging an outlier.
+  int32 outlier_exceed_percentage = 7;
+
+  // Optional temperature distribution weights across an order.
+  // If empty, temperature classes may be assigned arbitrarily.
+  // The sum of all contribution_factor values across entries should not exceed 100.
+  repeated TemperatureContribution temperature_contribution = 8;
+}
+
+// ISIC classification and commercial channel metadata for a profile.
+message ProfileType {
+  // High-level ISIC division category (e.g., RETAIL for Div 47, WHOLESALE for Div 46).
+  IsicDivisionName isic_division_name = 1;
+
+  // 2-digit ISIC Division code (int16 range, e.g., 46, 47).
+  int32 isic_division_code = 2;
+
+  // Official ISIC 4-digit class/subdivision description.
+  string isic_subdivision_name = 3;
+
+  // 4-digit ISIC Class/Subdivision code (int16 range, e.g., 4711, 4649).
+  int32 isic_subdivision_code = 4;
+
+  // Commercial sales channel model.
+  ChannelType channel_type = 5;
+}
+
+// Recommended weight of a given temperature zone within an order.
+message TemperatureContribution {
+  // Storage/handling temperature requirement.
+  TemperatureClass temperature_class = 1;
+
+  // Relative percentage weight (valid range: 1 to 100).
+  int32 contribution_factor = 2;
+}
+
+// Top-level ISIC trade divisions.
+enum IsicDivisionName {
+  ISIC_DIVISION_NAME_UNSPECIFIED = 0;
+  RETAIL = 1;
+  WHOLESALE = 2;
+}
+
+// Commercial distribution channel.
+enum ChannelType {
+  CHANNEL_TYPE_UNSPECIFIED = 0;
+  B2B = 1;
+  B2C = 2;
+  OMNI = 3;
+}
+
+// Supported temperature zones for articles.
+enum TemperatureClass {
+  TEMPERATURE_CLASS_UNSPECIFIED = 0;
+  AMBIENT = 1;
+  CHILLED = 2;
+  FROZEN = 3;
+  CONTROLLED_ROOM = 4;
+  DEEP_FROZEN = 5;
+}

@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <rect width="512" height="512" rx="96" fill="#080F14"/>
+  <polygon points="236,78 378,162 378,350 236,434 94,350 94,162" fill="#0E1C2A" stroke="#22D3EE" stroke-width="12" stroke-linejoin="round"/>
+  <path d="M236 78V198M236 314V434M94 162L168 198M378 162L304 198M94 350L168 314M378 350L304 314M168 198L236 144L304 198M168 314L236 368L304 314" stroke="#22D3EE" stroke-opacity="0.72" stroke-width="8" stroke-linejoin="round"/>
+  <rect x="94" y="198" width="284" height="116" fill="#080F14" stroke="#22D3EE" stroke-opacity="0.7" stroke-width="8"/>
+  <text x="236" y="274" text-anchor="middle" fill="#FFFFFF" font-family="system-ui, -apple-system, sans-serif" font-size="48" font-weight="600" letter-spacing="8">PHEDRON</text>
+  <circle cx="236" cy="78" r="13" fill="#67E8F9"/>
+  <circle cx="378" cy="162" r="12" fill="#22D3EE"/>
+  <circle cx="378" cy="350" r="12" fill="#67E8F9"/>
+  <circle cx="236" cy="434" r="12" fill="#22D3EE"/>
+  <circle cx="94" cy="350" r="12" fill="#67E8F9"/>
+  <circle cx="94" cy="162" r="12" fill="#22D3EE"/>
+  <circle cx="422" cy="186" r="6" fill="#67E8F9" fill-opacity="0.7"/>
+  <circle cx="448" cy="214" r="5" fill="#22D3EE" fill-opacity="0.55"/>
+  <circle cx="430" cy="292" r="6" fill="#67E8F9" fill-opacity="0.65"/>
+  <circle cx="458" cy="264" r="4" fill="#22D3EE" fill-opacity="0.45"/>
+</svg>

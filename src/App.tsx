@@ -1,0 +1,498 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import { LogIn, LogOut, ShieldAlert } from 'lucide-react';
+import { apiClient } from './api/client';
+import {
+  initKeycloakAuth,
+  loginWithKeycloak,
+  logoutFromKeycloak,
+  startSessionLifecycleMonitor,
+} from './auth/keycloak';
+import { AppHub } from './components/AppHub';
+import { CatalogCustomersView } from './components/CatalogCustomersView';
+import { ManualView } from './components/ManualView';
+import { OfflineIndicator } from './components/OfflineIndicator';
+import { OrderManagerPanel } from './components/OrderManagerPanel';
+import { PhedronHeroLogo, PhedronMark, PhedronWireframeBackdrop } from './components/PhedronBrand';
+import { PWAInstallButton } from './components/PWAInstallButton';
+import { RunHistoryView } from './components/RunHistoryView';
+import { UserMenu } from './components/UserMenu';
+import { getRuntimeConfig } from './config/runtime';
+import { usePreferences } from './contexts/PreferencesContext';
+import type {
+  AreaProfile,
+  Article,
+  AuthUser,
+  BusinessProfile,
+  Customer,
+  SimulationRun,
+  TransientPermissions,
+} from './types/api';
+
+type ActiveView = 'hub' | 'order-manager' | 'catalog' | 'history' | 'manual';
+
+export default function App() {
+  const { t } = usePreferences();
+
+  const [view, setView] = useState<ActiveView>('hub');
+  const [authReady, setAuthReady] = useState(false);
+  const [keycloakConfigured, setKeycloakConfigured] = useState(false);
+  const [authenticated, setAuthenticated] = useState(false);
+  const [user, setUser] = useState<AuthUser | null>(null);
+  const [permissions, setPermissions] = useState<TransientPermissions | null>(null);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [terminatedReason, setTerminatedReason] = useState<'inactivity' | 'expired' | null>(null);
+
+  const [areaProfiles, setAreaProfiles] = useState<AreaProfile[]>([]);
+  const [businessProfiles, setBusinessProfiles] = useState<BusinessProfile[]>([]);
+  const [articles, setArticles] = useState<Article[]>([]);
+  const [customers, setCustomers] = useState<Customer[]>([]);
+  const [runs, setRuns] = useState<SimulationRun[]>([]);
+  const [activeRun, setActiveRun] = useState<SimulationRun | null>(null);
+  const [loadingData, setLoadingData] = useState(false);
+  const [dataError, setDataError] = useState<string | null>(null);
+
+  const runtimeCfg = getRuntimeConfig();
+
+  const clearTransientWorkspace = useCallback(() => {
+    setUser(null);
+    setPermissions(null);
+    setAuthenticated(false);
+    setAreaProfiles([]);
+    setBusinessProfiles([]);
+    setArticles([]);
+    setCustomers([]);
+    setRuns([]);
+    setActiveRun(null);
+  }, []);
+
+  const loadWorkspaceData = useCallback(async () => {
+    if (!runtimeCfg.API_BASE_URL) return;
+    setLoadingData(true);
+    setDataError(null);
+    try {
+      const [profilesRes, businessRes, articlesRes, customersRes, runsRes] = await Promise.all([
+        apiClient.getAreaProfiles(),
+        apiClient.getBusinessProfiles(),
+        apiClient.getArticles(),
+        apiClient.getCustomers(),
+        apiClient.getSimulations(),
+      ]);
+      setAreaProfiles(profilesRes);
+      setBusinessProfiles(businessRes);
+      setArticles(articlesRes);
+      setCustomers(customersRes);
+      setRuns(runsRes);
+      if (runsRes.length > 0) {
+        setActiveRun((prev) => prev ?? runsRes[0]);
+      }
+    } catch (err) {
+      setDataError(err instanceof Error ? err.message : 'Unable to load workspace data.');
+    } finally {
+      setLoadingData(false);
+    }
+  }, [runtimeCfg.API_BASE_URL]);
+
+  useEffect(() => {
+    let mounted = true;
+    void (async () => {
+      try {
+        const result = await initKeycloakAuth();
+        if (!mounted) return;
+        setKeycloakConfigured(result.configured);
+        setAuthenticated(result.authenticated);
+        setUser(result.user);
+        setPermissions(result.permissions);
+        setAuthError(result.error);
+        setAuthReady(true);
+
+        if (
+          result.authenticated &&
+          result.permissions?.orderManagerOperator &&
+          runtimeCfg.API_BASE_URL
+        ) {
+          void loadWorkspaceData();
+        }
+      } catch (err) {
+        if (!mounted) return;
+        setAuthError(err instanceof Error ? err.message : 'Authentication initialization failed.');
+        setAuthReady(true);
+      }
+    })();
+
+    return () => {
+      mounted = false;
+    };
+  }, [loadWorkspaceData, runtimeCfg.API_BASE_URL]);
+
+  useEffect(() => {
+    if (!authenticated || !keycloakConfigured) return;
+
+    return startSessionLifecycleMonitor({
+      onSessionRefreshed: (refreshedUser, refreshedPermissions) => {
+        setUser(refreshedUser);
+        setPermissions(refreshedPermissions);
+      },
+      onSessionTerminated: (reason) => {
+        clearTransientWorkspace();
+        setTerminatedReason(reason);
+      },
+    });
+  }, [authenticated, keycloakConfigured, clearTransientWorkspace]);
+
+  const handleRunStarted = (newRun: SimulationRun) => {
+    setActiveRun(newRun);
+    setRuns((prev) => [newRun, ...prev]);
+  };
+
+  const handleRunUpdated = useCallback((updatedRun: SimulationRun) => {
+    setActiveRun(updatedRun);
+    setRuns((prev) => prev.map((r) => (r.id === updatedRun.id ? updatedRun : r)));
+  }, []);
+
+  const hasOperatorPermission = !keycloakConfigured || Boolean(permissions?.orderManagerOperator);
+  const canCallApi = Boolean(
+    runtimeCfg.API_BASE_URL && (!keycloakConfigured || (authenticated && hasOperatorPermission))
+  );
+
+  if (!authReady) {
+    return (
+      <div className="min-h-screen bg-[#060a0f] text-white flex items-center justify-center p-6 relative overflow-hidden">
+        <PhedronWireframeBackdrop className="absolute inset-0 h-full w-full opacity-55" />
+        <div
+          aria-hidden="true"
+          className="absolute inset-0 bg-gradient-to-b from-[#060a0f]/70 via-[#060a0f]/80 to-[#060a0f]"
+        />
+        <div className="relative z-10 w-full max-w-md rounded-xl border border-cyan-400/25 bg-[#080f14]/95 p-8 text-center space-y-4">
+          <div className="flex flex-col items-center justify-center gap-3">
+            <PhedronHeroLogo className="h-24 w-24" />
+            <span className="text-base font-bold tracking-[0.22em] text-white uppercase">
+              PHEDRON
+            </span>
+          </div>
+          <div className="text-sm text-slate-200">{t('auth.initializing')}</div>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="min-h-screen bg-[#f6f8fa] dark:bg-[#060a0f] text-[#070c12] dark:text-white flex flex-col transition-colors">
+      {/* Three-Zone Top Bar Contract */}
+      <header className="sticky top-0 z-30 border-b border-slate-200 dark:border-[#1a2b3c] bg-white/95 dark:bg-[#080e16]/95 backdrop-blur-md">
+        <div className="mx-auto flex max-w-7xl items-center justify-between gap-8 px-6 py-3.5">
+          <button
+            type="button"
+            onClick={() => setView('hub')}
+            className="inline-flex items-center gap-2.5 text-start text-base font-bold tracking-tight text-[#070c12] dark:text-white whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cyan-600 dark:focus-visible:outline-cyan-400 rounded-md"
+          >
+            <PhedronMark className="h-7 w-7 shrink-0" />
+            <span>{t('brand.title')}</span>
+          </button>
+
+          <nav aria-label="Primary" className="hidden md:flex items-center gap-6 text-sm font-medium">
+            <button
+              type="button"
+              onClick={() => setView('hub')}
+              className={`whitespace-nowrap shrink-0 transition-colors ${
+                view === 'hub'
+                  ? 'text-[#070c12] dark:text-white font-semibold underline decoration-cyan-600 dark:decoration-cyan-400 decoration-2 underline-offset-8'
+                  : 'text-slate-600 dark:text-slate-300 hover:text-[#070c12] dark:hover:text-white'
+              }`}
+            >
+              {t('nav.hub')}
+            </button>
+            <button
+              type="button"
+              onClick={() => setView('order-manager')}
+              disabled={!hasOperatorPermission}
+              className={`whitespace-nowrap shrink-0 transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${
+                view === 'order-manager'
+                  ? 'text-[#070c12] dark:text-white font-semibold underline decoration-cyan-600 dark:decoration-cyan-400 decoration-2 underline-offset-8'
+                  : 'text-slate-600 dark:text-slate-300 hover:text-[#070c12] dark:hover:text-white'
+              }`}
+            >
+              {t('nav.orderManager')}
+            </button>
+            <button
+              type="button"
+              onClick={() => setView('catalog')}
+              disabled={!hasOperatorPermission}
+              className={`whitespace-nowrap shrink-0 transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${
+                view === 'catalog'
+                  ? 'text-[#070c12] dark:text-white font-semibold underline decoration-cyan-600 dark:decoration-cyan-400 decoration-2 underline-offset-8'
+                  : 'text-slate-600 dark:text-slate-300 hover:text-[#070c12] dark:hover:text-white'
+              }`}
+            >
+              {t('nav.catalog')}
+            </button>
+            <button
+              type="button"
+              onClick={() => setView('history')}
+              disabled={!hasOperatorPermission}
+              className={`whitespace-nowrap shrink-0 transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${
+                view === 'history'
+                  ? 'text-[#070c12] dark:text-white font-semibold underline decoration-cyan-600 dark:decoration-cyan-400 decoration-2 underline-offset-8'
+                  : 'text-slate-600 dark:text-slate-300 hover:text-[#070c12] dark:hover:text-white'
+              }`}
+            >
+              {t('nav.history')}
+            </button>
+            <button
+              type="button"
+              onClick={() => setView('manual')}
+              className={`whitespace-nowrap shrink-0 transition-colors ${
+                view === 'manual'
+                  ? 'text-[#070c12] dark:text-white font-semibold underline decoration-cyan-600 dark:decoration-cyan-400 decoration-2 underline-offset-8'
+                  : 'text-slate-600 dark:text-slate-300 hover:text-[#070c12] dark:hover:text-white'
+              }`}
+            >
+              {t('nav.manual')}
+            </button>
+          </nav>
+
+          <div className="flex items-center gap-3 shrink-0">
+            <PWAInstallButton />
+            {keycloakConfigured && !authenticated && (
+              <button
+                type="button"
+                onClick={() => void loginWithKeycloak()}
+                className="inline-flex items-center gap-2 rounded-lg bg-[#070c12] dark:bg-cyan-400 px-3.5 py-2 text-xs font-semibold text-white dark:text-[#050a0f] hover:bg-[#111c29] dark:hover:bg-cyan-300 transition-colors whitespace-nowrap shrink-0"
+              >
+                <LogIn className="h-3.5 w-3.5 rtl:rotate-180" aria-hidden="true" />
+                {t('nav.signIn')}
+              </button>
+            )}
+            <UserMenu
+              authenticated={authenticated}
+              keycloakConfigured={keycloakConfigured}
+              user={user}
+              permissions={permissions}
+              orderManagerRole={runtimeCfg.ORDER_MANAGER_ROLE}
+              onLogin={() => void loginWithKeycloak()}
+              onLogout={() => void logoutFromKeycloak()}
+            />
+          </div>
+        </div>
+
+        {/* Mobile navigation strip */}
+        <nav
+          aria-label="Mobile"
+          className="flex md:hidden items-center gap-4 overflow-x-auto border-t border-slate-100 dark:border-[#1a2b3c] px-6 py-2 text-xs font-medium"
+        >
+          <button
+            type="button"
+            onClick={() => setView('hub')}
+            className={`whitespace-nowrap shrink-0 ${
+              view === 'hub'
+                ? 'text-cyan-700 dark:text-cyan-300 font-semibold'
+                : 'text-slate-600 dark:text-slate-400'
+            }`}
+          >
+            {t('nav.hub')}
+          </button>
+          <button
+            type="button"
+            onClick={() => setView('order-manager')}
+            disabled={!hasOperatorPermission}
+            className={`whitespace-nowrap shrink-0 disabled:opacity-40 ${
+              view === 'order-manager'
+                ? 'text-cyan-700 dark:text-cyan-300 font-semibold'
+                : 'text-slate-600 dark:text-slate-400'
+            }`}
+          >
+            {t('nav.orderManager')}
+          </button>
+          <button
+            type="button"
+            onClick={() => setView('catalog')}
+            disabled={!hasOperatorPermission}
+            className={`whitespace-nowrap shrink-0 disabled:opacity-40 ${
+              view === 'catalog'
+                ? 'text-cyan-700 dark:text-cyan-300 font-semibold'
+                : 'text-slate-600 dark:text-slate-400'
+            }`}
+          >
+            {t('nav.catalog')}
+          </button>
+          <button
+            type="button"
+            onClick={() => setView('history')}
+            disabled={!hasOperatorPermission}
+            className={`whitespace-nowrap shrink-0 disabled:opacity-40 ${
+              view === 'history'
+                ? 'text-cyan-700 dark:text-cyan-300 font-semibold'
+                : 'text-slate-600 dark:text-slate-400'
+            }`}
+          >
+            {t('nav.history')}
+          </button>
+          <button
+            type="button"
+            onClick={() => setView('manual')}
+            className={`whitespace-nowrap shrink-0 ${
+              view === 'manual'
+                ? 'text-cyan-700 dark:text-cyan-300 font-semibold'
+                : 'text-slate-600 dark:text-slate-400'
+            }`}
+          >
+            {t('nav.manual')}
+          </button>
+        </nav>
+      </header>
+
+      <main className="mx-auto w-full max-w-7xl flex-1 px-6 py-8 space-y-6">
+        {authError && (
+          <div className="rounded-xl border border-red-300 dark:border-red-900/70 bg-red-50 dark:bg-red-950/40 px-4 py-3 text-sm text-red-900 dark:text-red-200">
+            {t('auth.errorPrefix', { error: authError })}
+          </div>
+        )}
+
+        {terminatedReason && !authenticated && (
+          <div className="relative overflow-hidden rounded-xl border border-cyan-400/30 bg-[#070d14] p-7 text-white">
+            <PhedronWireframeBackdrop className="absolute inset-0 h-full w-full opacity-45" />
+            <div
+              aria-hidden="true"
+              className="absolute inset-0 bg-gradient-to-r from-[#060a0f]/95 via-[#060a0f]/85 to-[#060a0f]/55 rtl:bg-gradient-to-l"
+            />
+            <div className="relative z-10 flex flex-col gap-5 sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex items-center gap-5 max-w-2xl">
+                <PhedronHeroLogo className="hidden sm:block h-20 w-20" />
+                <div className="space-y-1.5">
+                  <div className="font-mono text-xs font-semibold tracking-[0.2em] text-white uppercase">
+                    PHEDRON
+                  </div>
+                  <h2 className="text-lg font-semibold text-white">
+                    {terminatedReason === 'inactivity'
+                      ? t('auth.sessionTerminatedInactivity')
+                      : t('auth.sessionTerminatedExpired')}
+                  </h2>
+                  <p className="text-sm text-slate-300 leading-relaxed">
+                    {t('auth.sessionTerminatedDesc')}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => void loginWithKeycloak()}
+                className="inline-flex items-center gap-2 rounded-lg bg-cyan-400 px-4 py-2.5 text-sm font-semibold text-[#050a0f] hover:bg-cyan-300 transition-colors whitespace-nowrap shrink-0"
+              >
+                <LogIn className="h-4 w-4 rtl:rotate-180" aria-hidden="true" />
+                {t('nav.signInAgain')}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {authenticated && !hasOperatorPermission && (
+          <div className="relative overflow-hidden rounded-xl border border-cyan-400/30 bg-[#070d14] p-7 text-white space-y-5">
+            <PhedronWireframeBackdrop className="absolute inset-0 h-full w-full opacity-40" />
+            <div
+              aria-hidden="true"
+              className="absolute inset-0 bg-gradient-to-r from-[#060a0f]/95 via-[#060a0f]/88 to-[#060a0f]/60 rtl:bg-gradient-to-l"
+            />
+            <div className="relative z-10 flex items-start gap-4">
+              <PhedronHeroLogo className="hidden sm:block h-16 w-16" />
+              <ShieldAlert className="h-5 w-5 text-red-400 mt-0.5 shrink-0 sm:hidden" aria-hidden="true" />
+              <div className="space-y-1.5 max-w-2xl">
+                <div className="flex items-center gap-2 font-mono text-xs font-semibold tracking-[0.2em] text-white uppercase">
+                  <ShieldAlert className="hidden sm:inline h-4 w-4 text-red-400 shrink-0" aria-hidden="true" />
+                  <span>PHEDRON</span>
+                </div>
+                <h2 className="text-base font-semibold text-white">
+                  {t('auth.permissionRequiredTitle')}
+                </h2>
+                <p className="text-sm text-slate-300 leading-relaxed">
+                  {t('auth.permissionRequiredDesc', {
+                    role: runtimeCfg.ORDER_MANAGER_ROLE,
+                    resource: runtimeCfg.ORDER_MANAGER_RESOURCE_ID,
+                  })}
+                </p>
+              </div>
+            </div>
+            <div className="relative z-10">
+              <button
+                type="button"
+                onClick={() => void logoutFromKeycloak()}
+                className="inline-flex items-center gap-2 rounded-lg bg-cyan-400 px-4 py-2 text-sm font-semibold text-[#050a0f] hover:bg-cyan-300 transition-colors"
+              >
+                <LogOut className="h-4 w-4 rtl:rotate-180" aria-hidden="true" />
+                {t('nav.logOut')}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {!keycloakConfigured && (
+          <div className="rounded-xl border border-slate-200 dark:border-[#1a2b3c] bg-white dark:bg-[#0b121b] px-5 py-3.5 text-xs text-slate-600 dark:text-slate-300 flex flex-wrap items-center justify-between gap-2">
+            <span>{t('auth.standaloneNotice')}</span>
+            <span className="font-mono text-cyan-700 dark:text-cyan-300">
+              {t('auth.standaloneTag')}
+            </span>
+          </div>
+        )}
+
+        {dataError && (
+          <div className="rounded-xl border border-amber-300 dark:border-amber-900/60 bg-amber-50 dark:bg-amber-950/40 px-4 py-3 text-sm text-amber-900 dark:text-amber-200">
+            {t('auth.backendNotice', { error: dataError })}
+          </div>
+        )}
+
+        {view === 'manual' && <ManualView />}
+
+        {view !== 'manual' && (!authenticated || hasOperatorPermission) && !terminatedReason && (
+          <>
+            {view === 'hub' && (
+              <AppHub
+                onOpenOrderManager={() => setView('order-manager')}
+                onOpenCatalog={() => setView('catalog')}
+                onOpenHistory={() => setView('history')}
+                areaProfileCount={areaProfiles.length}
+                businessProfileCount={businessProfiles.length}
+                articleCount={articles.length}
+                recentRunCount={runs.length}
+                permissionRole={runtimeCfg.ORDER_MANAGER_ROLE}
+                hasOperatorPermission={authenticated && hasOperatorPermission}
+              />
+            )}
+
+            {view === 'order-manager' && (
+              <OrderManagerPanel
+                areaProfiles={areaProfiles}
+                businessProfiles={businessProfiles}
+                activeRun={activeRun}
+                onRunStarted={handleRunStarted}
+                onRunUpdated={handleRunUpdated}
+                canCallApi={canCallApi}
+              />
+            )}
+
+            {view === 'catalog' && (
+              <CatalogCustomersView
+                articles={articles}
+                customers={customers}
+                areaProfiles={areaProfiles}
+                businessProfiles={businessProfiles}
+                onRefresh={() => void loadWorkspaceData()}
+                loading={loadingData}
+              />
+            )}
+
+            {view === 'history' && (
+              <RunHistoryView
+                runs={runs}
+                onInspectRun={(run) => {
+                  setActiveRun(run);
+                  setView('order-manager');
+                }}
+                onRefresh={() => void loadWorkspaceData()}
+                loading={loadingData}
+              />
+            )}
+          </>
+        )}
+      </main>
+
+      <OfflineIndicator />
+    </div>
+  );
+}
