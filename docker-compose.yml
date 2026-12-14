@@ -46,6 +46,7 @@ services:
       DB_GRPC_TLS_CA_FILE: ${DB_GRPC_TLS_CA_FILE:-}
       REGION_PROFILES_DIR: ${REGION_PROFILES_DIR:-/etc/phedron/config/regions}
       BUSINESS_PROFILES_DIR: ${BUSINESS_PROFILES_DIR:-/etc/phedron/config/businesses}
+      ARTICLES_INGEST_FILE: ${ARTICLES_INGEST_FILE:-/etc/phedron/config/articles/articles.json}
     healthcheck:
       test:
         [
@@ -92,12 +93,14 @@ services:
       DB_GRPC_TIMEOUT_SECONDS: ${DB_GRPC_TIMEOUT_SECONDS:-10.0}
       REGION_PROFILES_DIR: ${REGION_PROFILES_DIR:-/etc/phedron/config/regions}
       BUSINESS_PROFILES_DIR: ${BUSINESS_PROFILES_DIR:-/etc/phedron/config/businesses}
+      ARTICLES_INGEST_FILE: ${ARTICLES_INGEST_FILE:-/etc/phedron/config/articles/articles.json}
       KEYCLOAK_URL: ${KEYCLOAK_URL}
       KEYCLOAK_REALM: ${KEYCLOAK_REALM}
       KEYCLOAK_CLIENT_ID: ${KEYCLOAK_CLIENT_ID}
       KEYCLOAK_AUDIENCE: ${KEYCLOAK_AUDIENCE:-}
       ORDER_MANAGER_RESOURCE_ID: ${ORDER_MANAGER_RESOURCE_ID:-order-manager}
       ORDER_MANAGER_ROLE: ${ORDER_MANAGER_ROLE:-operator}
+      ADMIN_ROLE: ${ADMIN_ROLE:-pac-admin}
       OMS_API_BASE_URL: ${OMS_API_BASE_URL}
       OMS_OAUTH_TOKEN_URL: ${OMS_OAUTH_TOKEN_URL}
       OMS_CLIENT_ID: ${OMS_CLIENT_ID}
@@ -153,6 +156,7 @@ services:
       KEYCLOAK_CLIENT_ID: ${KEYCLOAK_CLIENT_ID}
       ORDER_MANAGER_RESOURCE_ID: ${ORDER_MANAGER_RESOURCE_ID:-order-manager}
       ORDER_MANAGER_ROLE: ${ORDER_MANAGER_ROLE:-operator}
+      ADMIN_ROLE: ${ADMIN_ROLE:-pac-admin}
       SESSION_IDLE_TIMEOUT_SECONDS: ${SESSION_IDLE_TIMEOUT_SECONDS:-900}
       API_BASE_URL: ${API_BASE_URL:-https://localhost:8443}
     ports:

@@ -280,3 +280,55 @@ class OMSReservationAbortResponse(BaseModel):
     clientNo: str | None = None
     reason: str
     errorInformation: str | None = None
+
+
+# ==============================================================================
+# Admin Database Operations Schemas
+# ==============================================================================
+class AdminTableStatsOut(BaseModel):
+    table_name: str
+    table_kind: Literal["master", "operational"]
+    row_count: int
+    reorg_eligible_count: int
+    size_bytes: int
+
+
+class AdminDbStatusOut(BaseModel):
+    is_virgin: bool
+    confirmation_keyword: str
+    articles_ingest_source: str
+    articles_ingest_count: int
+    retention_days: int
+    cutoff_at: datetime
+    tables: list[AdminTableStatsOut] = Field(default_factory=list)
+
+
+class AdminDbInitRequest(BaseModel):
+    force_reinit: bool = False
+    confirmation_keyword: str = Field(default="", max_length=128)
+
+
+class AdminDbInitOut(BaseModel):
+    was_virgin: bool
+    articles_loaded: int
+    area_profiles_synced: int
+    business_profiles_synced: int
+    cleared_articles: int
+    cleared_customers: int
+    cleared_customer_addresses: int
+    cleared_simulation_runs: int
+    tables: list[AdminTableStatsOut] = Field(default_factory=list)
+
+
+class AdminDbReorgRequest(BaseModel):
+    retention_days: int = Field(default=30, ge=0, le=3650)
+
+
+class AdminDbReorgOut(BaseModel):
+    retention_days: int
+    cutoff_at: datetime
+    deleted_simulation_runs: int
+    deleted_customers: int
+    deleted_customer_addresses: int
+    vacuumed: bool
+    tables: list[AdminTableStatsOut] = Field(default_factory=list)

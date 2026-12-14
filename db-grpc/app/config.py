@@ -73,9 +73,10 @@ class Settings(BaseSettings):
     DB_GRPC_TLS_KEY_FILE: str = "/etc/phedron/certs/tls.key"
     DB_GRPC_TLS_CA_FILE: str = ""
 
-    # JSON Region & Business Profile Directories
+    # JSON Region, Business Profile & Article Ingest Paths
     REGION_PROFILES_DIR: str = "/etc/phedron/config/regions"
     BUSINESS_PROFILES_DIR: str = "/etc/phedron/config/businesses"
+    ARTICLES_INGEST_FILE: str = "/etc/phedron/config/articles/articles.json"
 
     @model_validator(mode="after")
     def resolve_secrets(self) -> "Settings":

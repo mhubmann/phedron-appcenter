@@ -318,6 +318,88 @@ class BusinessProfilesDocument(BaseModel):
     profiles: list[BusinessProfileConfig] = Field(..., min_length=1)
 
 
+class ArticleIngestItem(BaseModel):
+    sku: str = Field(..., min_length=1, max_length=64)
+    name: str = Field(..., min_length=1, max_length=256)
+    category: str = Field(..., min_length=1, max_length=128)
+    price: float = Field(..., ge=0.0)
+    uom: str = Field(default="PCS", min_length=1, max_length=16)
+    pack_unit_no: str = Field(default="PU1", min_length=1, max_length=64)
+    temperature_class: TemperatureClassLiteral = "AMBIENT"
+    active: bool = True
+
+    @field_validator("temperature_class", mode="before")
+    @classmethod
+    def normalize_temperature_class(cls, val: Any) -> TemperatureClassLiteral:
+        if isinstance(val, int) and val in _TEMPERATURE_CLASS_ALIASES:
+            return _TEMPERATURE_CLASS_ALIASES[val]
+        if isinstance(val, str):
+            mapped = _TEMPERATURE_CLASS_ALIASES.get(val.strip().lower())
+            if mapped is not None:
+                return mapped
+        raise ValueError(
+            f"Unsupported temperature_class {val!r}; expected AMBIENT, CHILLED, FROZEN, CONTROLLED_ROOM, or DEEP_FROZEN."
+        )
+
+
+class ArticlesIngestDocument(BaseModel):
+    version: str = "1.0"
+    articles: list[ArticleIngestItem] = Field(..., min_length=1)
+
+    @model_validator(mode="after")
+    def validate_unique_skus(self) -> "ArticlesIngestDocument":
+        seen: set[str] = set()
+        for item in self.articles:
+            key = item.sku.strip()
+            if key in seen:
+                raise ValueError(f"Duplicate article SKU {key!r} in articles ingest file.")
+            seen.add(key)
+        return self
+
+
+def _resolve_articles_ingest_file(configured_path: str) -> Path:
+    cleaned = (configured_path or "").strip()
+    default_container_file = "/etc/phedron/config/articles/articles.json"
+
+    if cleaned:
+        candidate = Path(cleaned)
+        if candidate.is_file():
+            return candidate.resolve()
+        if candidate.exists():
+            raise IsADirectoryError(
+                f"Configured ARTICLES_INGEST_FILE must be a file, got directory: {cleaned!r}"
+            )
+        if cleaned != default_container_file:
+            raise FileNotFoundError(
+                f"Configured ARTICLES_INGEST_FILE not found: {cleaned!r}"
+            )
+
+    app_dir = Path(__file__).resolve().parent.parent
+    local_candidate = app_dir / "config" / "articles" / "articles.json"
+    if local_candidate.is_file():
+        return local_candidate.resolve()
+
+    cwd_candidate = Path(os.getcwd()) / "config" / "articles" / "articles.json"
+    if cwd_candidate.is_file():
+        return cwd_candidate.resolve()
+
+    raise FileNotFoundError(
+        f"Articles ingest JSON file not found (checked {cleaned or default_container_file!r} and {local_candidate})."
+    )
+
+
+def load_articles_ingest(settings: Settings) -> tuple[Path, ArticlesIngestDocument]:
+    ingest_path = _resolve_articles_ingest_file(settings.ARTICLES_INGEST_FILE)
+    raw = json.loads(ingest_path.read_text(encoding="utf-8"))
+    if isinstance(raw, list):
+        doc = ArticlesIngestDocument.model_validate({"version": "1.0", "articles": raw})
+    elif isinstance(raw, dict):
+        doc = ArticlesIngestDocument.model_validate(raw)
+    else:
+        raise ValueError(f"Unsupported articles ingest JSON shape in {ingest_path}")
+    return ingest_path, doc
+
+
 def _resolve_existing_dir(configured_path: str, default_dir_name: str) -> Path:
     cleaned = (configured_path or "").strip()
     default_container_dir = f"/etc/phedron/config/{default_dir_name}"
@@ -506,6 +588,100 @@ class ProfileSyncManager:
         async with pool.acquire() as conn:
             async with conn.transaction():
                 ddl_statements = [
+                    "CREATE EXTENSION IF NOT EXISTS pgcrypto;",
+                    """
+                    CREATE TABLE IF NOT EXISTS area_profiles (
+                        id SERIAL PRIMARY KEY,
+                        config_version VARCHAR(32) NOT NULL DEFAULT '1.0',
+                        code VARCHAR(64) NOT NULL UNIQUE,
+                        name VARCHAR(100) NOT NULL UNIQUE,
+                        locale VARCHAR(16) NOT NULL,
+                        country_code VARCHAR(2) NOT NULL,
+                        default_city VARCHAR(128) NOT NULL,
+                        allowed_cities JSONB NOT NULL DEFAULT '[]'::jsonb,
+                        postal_code_patterns JSONB NOT NULL DEFAULT '[]'::jsonb,
+                        default_order_count INTEGER NOT NULL CHECK (default_order_count >= 0),
+                        max_orders BIGINT NULL CHECK (max_orders IS NULL OR max_orders >= 0),
+                        existing_customer_ratio NUMERIC(4, 3) NOT NULL CHECK (existing_customer_ratio >= 0.0 AND existing_customer_ratio <= 1.0),
+                        default_mode VARCHAR(16) NOT NULL CHECK (default_mode IN ('fast', 'normal', 'slow')),
+                        min_concurrency INTEGER NOT NULL DEFAULT 1 CHECK (min_concurrency >= 1),
+                        max_concurrency INTEGER NOT NULL DEFAULT 10 CHECK (max_concurrency >= min_concurrency),
+                        default_concurrency INTEGER NOT NULL DEFAULT 5 CHECK (default_concurrency >= min_concurrency AND default_concurrency <= max_concurrency),
+                        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                    );
+                    """,
+                    """
+                    CREATE TABLE IF NOT EXISTS business_profiles (
+                        id SERIAL PRIMARY KEY,
+                        config_version VARCHAR(32) NOT NULL DEFAULT '1.1',
+                        code VARCHAR(64) NOT NULL UNIQUE,
+                        name VARCHAR(100) NOT NULL UNIQUE,
+                        description TEXT NOT NULL DEFAULT '',
+                        isic_division_name VARCHAR(32) NOT NULL DEFAULT 'ISIC_DIVISION_NAME_UNSPECIFIED',
+                        isic_division_code SMALLINT NOT NULL DEFAULT 0,
+                        isic_subdivision_name VARCHAR(256) NOT NULL DEFAULT '',
+                        isic_subdivision_code SMALLINT NOT NULL DEFAULT 0,
+                        channel_type VARCHAR(32) NOT NULL DEFAULT 'CHANNEL_TYPE_UNSPECIFIED',
+                        article_categories JSONB NOT NULL DEFAULT '[]'::jsonb,
+                        average_order_lines INTEGER NOT NULL CHECK (average_order_lines >= 1),
+                        outlier_exceed_percentage NUMERIC(6, 2) NOT NULL DEFAULT 10.00 CHECK (outlier_exceed_percentage >= 0),
+                        temperature_contribution JSONB NOT NULL DEFAULT '[]'::jsonb,
+                        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                    );
+                    """,
+                    """
+                    CREATE TABLE IF NOT EXISTS customers (
+                        id BIGSERIAL PRIMARY KEY,
+                        customer_no VARCHAR(64) NOT NULL UNIQUE CHECK (customer_no ~ '^[A-Za-z0-9_-]+$'),
+                        customer_type VARCHAR(24) NOT NULL DEFAULT 'PRIVATE' CHECK (customer_type IN ('PRIVATE', 'BUSINESS', 'GOVERNMENTAL')),
+                        customer_classification VARCHAR(4) NOT NULL DEFAULT 'BX' CHECK (customer_classification IN ('AX', 'AY', 'AZ', 'BX', 'BY', 'BZ', 'CX', 'CY', 'CZ')),
+                        region_profiles JSONB NOT NULL DEFAULT '[]'::jsonb,
+                        area_profile_id INTEGER NOT NULL REFERENCES area_profiles(id) ON DELETE RESTRICT,
+                        email VARCHAR(256) NOT NULL DEFAULT '',
+                        phone VARCHAR(64) NOT NULL DEFAULT '',
+                        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                    );
+                    """,
+                    "CREATE INDEX IF NOT EXISTS idx_customers_area_profile ON customers(area_profile_id);",
+                    """
+                    CREATE TABLE IF NOT EXISTS articles (
+                        id SERIAL PRIMARY KEY,
+                        sku VARCHAR(64) NOT NULL UNIQUE,
+                        name VARCHAR(256) NOT NULL,
+                        category VARCHAR(128) NOT NULL,
+                        price NUMERIC(10, 2) NOT NULL CHECK (price >= 0),
+                        uom VARCHAR(16) NOT NULL DEFAULT 'PCS',
+                        pack_unit_no VARCHAR(64) NOT NULL DEFAULT 'PU1',
+                        temperature_class VARCHAR(32) NOT NULL DEFAULT 'AMBIENT',
+                        active BOOLEAN NOT NULL DEFAULT TRUE
+                    );
+                    """,
+                    "CREATE INDEX IF NOT EXISTS idx_articles_active ON articles(active);",
+                    """
+                    CREATE TABLE IF NOT EXISTS simulation_runs (
+                        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+                        area_profile_id INTEGER NOT NULL REFERENCES area_profiles(id) ON DELETE RESTRICT,
+                        business_profile_id INTEGER REFERENCES business_profiles(id) ON DELETE RESTRICT,
+                        mode VARCHAR(16) NOT NULL CHECK (mode IN ('fast', 'normal', 'slow')),
+                        concurrency INTEGER NOT NULL DEFAULT 5 CHECK (concurrency >= 1),
+                        existing_customer_ratio NUMERIC(4, 3) NOT NULL DEFAULT 0.500,
+                        target_orders INTEGER NOT NULL CHECK (target_orders > 0),
+                        average_order_lines INTEGER NOT NULL DEFAULT 12 CHECK (average_order_lines >= 1),
+                        outlier_exceed_percentage NUMERIC(6, 2) NOT NULL DEFAULT 10.00 CHECK (outlier_exceed_percentage >= 0),
+                        completed_orders INTEGER NOT NULL DEFAULT 0,
+                        failed_orders INTEGER NOT NULL DEFAULT 0,
+                        aborted_orders INTEGER NOT NULL DEFAULT 0,
+                        new_customers_created INTEGER NOT NULL DEFAULT 0,
+                        existing_customers_reused INTEGER NOT NULL DEFAULT 0,
+                        timeslot_adjustments INTEGER NOT NULL DEFAULT 0,
+                        triggered_by VARCHAR(128) NOT NULL DEFAULT 'manual',
+                        status VARCHAR(32) NOT NULL DEFAULT 'queued' CHECK (status IN ('queued', 'running', 'completed', 'failed', 'cancelled')),
+                        event_log JSONB NOT NULL DEFAULT '[]'::jsonb,
+                        started_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                        finished_at TIMESTAMPTZ
+                    );
+                    """,
+                    "CREATE INDEX IF NOT EXISTS idx_simulation_runs_started_at ON simulation_runs(started_at DESC);",
                     "ALTER TABLE area_profiles ADD COLUMN IF NOT EXISTS config_version VARCHAR(32) NOT NULL DEFAULT '1.0';",
                     "ALTER TABLE area_profiles ADD COLUMN IF NOT EXISTS code VARCHAR(64);",
                     "ALTER TABLE area_profiles ADD COLUMN IF NOT EXISTS allowed_cities JSONB NOT NULL DEFAULT '[]'::jsonb;",
@@ -670,50 +846,55 @@ class ProfileSyncManager:
                       );
                     """,
                     """
-                    INSERT INTO articles (sku, name, category, price, uom, pack_unit_no, temperature_class, active)
-                    VALUES
-                        ('ART-1041', 'Frozen Organic Garden Peas 750g', 'Fresh Produce', 2.35, 'PCS', 'PU-750G', 'FROZEN', TRUE),
-                        ('ART-1042', 'Frozen Wild Blueberries 500g', 'Fresh Produce', 4.40, 'PCS', 'PU-500G', 'FROZEN', TRUE),
-                        ('ART-1043', 'Artisan Vanilla Gelato 500ml', 'Dairy & Chilled', 5.20, 'PCS', 'PU-500ML', 'DEEP_FROZEN', TRUE),
-                        ('ART-1044', 'Deep-Frozen Yellowfin Tuna Steaks 2x140g', 'Fresh & Seafood', 9.90, 'PACKUNITS', 'PU-2X140', 'DEEP_FROZEN', TRUE),
-                        ('ART-1045', 'Frozen Stonebaked Garlic Baguettes (2 Pack)', 'Bakery', 2.85, 'PACKUNITS', 'PU-2', 'FROZEN', TRUE),
-                        ('ART-1046', 'Dark Chocolate Sorbet 500ml', 'Dairy & Chilled', 4.95, 'PCS', 'PU-500ML', 'DEEP_FROZEN', TRUE),
-                        ('ART-2001', 'Heavyweight Organic Cotton Crew Tee — Charcoal', 'Apparel & Tops', 34.00, 'PCS', 'PU-1', 'AMBIENT', TRUE),
-                        ('ART-2002', 'Oxford Button-Down Linen Shirt — Ivory', 'Apparel & Tops', 68.00, 'PCS', 'PU-1', 'AMBIENT', TRUE),
-                        ('ART-2003', 'Selvedge Tapered Denim Jeans — Indigo', 'Bottoms & Outerwear', 115.00, 'PCS', 'PU-1', 'AMBIENT', TRUE),
-                        ('ART-2004', 'Water-Repellent Waxed Field Jacket — Olive', 'Bottoms & Outerwear', 189.00, 'PCS', 'PU-1', 'AMBIENT', TRUE),
-                        ('ART-2005', 'Full-Grain Leather Chelsea Boots — Espresso', 'Footwear', 165.00, 'PACKUNITS', 'PU-PAIR', 'AMBIENT', TRUE),
-                        ('ART-2006', 'Minimalist Suede Court Trainers — Sand', 'Footwear', 110.00, 'PACKUNITS', 'PU-PAIR', 'AMBIENT', TRUE),
-                        ('ART-2007', 'Vegetable-Tanned Crossbody Tote Bag', 'Leather Goods & Bags', 210.00, 'PCS', 'PU-1', 'AMBIENT', TRUE),
-                        ('ART-2008', 'Full-Grain Bridle Leather Belt — Black', 'Leather Goods & Bags', 55.00, 'PCS', 'PU-1', 'AMBIENT', TRUE),
-                        ('ART-2009', 'Fine Merino Ribbed Scarf — Slate', 'Seasonal Accessories', 48.00, 'PCS', 'PU-1', 'AMBIENT', TRUE),
-                        ('ART-2010', 'Acetate Polarized Wayfarer Sunglasses', 'Seasonal Accessories', 92.00, 'PCS', 'PU-1', 'AMBIENT', TRUE),
-                        ('ART-3001', 'Amoxicillin 500mg Capsules (100x Blister Case)', 'Prescription Medications', 42.50, 'PACKUNITS', 'PU-100', 'AMBIENT', TRUE),
-                        ('ART-3002', 'Atorvastatin 20mg Film-Coated Tablets (90x)', 'Prescription Medications', 36.80, 'PACKUNITS', 'PU-90', 'AMBIENT', TRUE),
-                        ('ART-3003', 'Insulin Glargine 100 U/ml Prefilled Pens (5x3ml)', 'Prescription Medications', 128.00, 'PACKUNITS', 'PU-5', 'CHILLED', TRUE),
-                        ('ART-3004', 'Ibuprofen 400mg Liqui-Gels (240x Pharmacy Pack)', 'Over-the-Counter (OTC)', 24.90, 'PACKUNITS', 'PU-240', 'AMBIENT', TRUE),
-                        ('ART-3005', 'Cetirizine 10mg Antihistamine Tabs (180x)', 'Over-the-Counter (OTC)', 19.60, 'PACKUNITS', 'PU-180', 'AMBIENT', TRUE),
-                        ('ART-3006', 'Monoclonal Antibody Infusion Vial 150mg/ml', 'Cold-Chain Biologics', 640.00, 'PCS', 'PU-VIAL', 'CHILLED', TRUE),
-                        ('ART-3007', 'Pneumococcal Conjugate Vaccine (10-Dose Carton)', 'Cold-Chain Biologics', 395.00, 'PACKUNITS', 'PU-10', 'CHILLED', TRUE),
-                        ('ART-3008', 'Frozen Cryopreserved Cellular Therapy Suspension', 'Cold-Chain Biologics', 980.00, 'PCS', 'PU-1', 'FROZEN', TRUE),
-                        ('ART-3009', 'Fresh-Frozen Plasma Reference Reagent 250ml', 'Cold-Chain Biologics', 215.00, 'PCS', 'PU-250ML', 'FROZEN', TRUE),
-                        ('ART-3010', 'Ceramide Barrier Repair Clinical Lotion 400ml (6x)', 'Dermocosmetics', 74.00, 'PACKUNITS', 'PU-6', 'AMBIENT', TRUE),
-                        ('ART-3011', 'Sterile Nitrile Exam Gloves Powder-Free (10x100)', 'Medical Supplies & Devices', 68.50, 'PACKUNITS', 'PU-1000', 'AMBIENT', TRUE),
-                        ('ART-3012', 'Digital Infrared Clinical Thermometer Unit (12x)', 'Medical Supplies & Devices', 156.00, 'PACKUNITS', 'PU-12', 'AMBIENT', TRUE),
-                        ('ART-4001', 'Extra Virgin Olive Oil Gastronomy Tin 5L (4x)', 'Bulk Dry & Canned Goods', 142.00, 'PACKUNITS', 'PU-4X5L', 'AMBIENT', TRUE),
-                        ('ART-4002', 'San Marzano Crushed Tomatoes #10 Can (6x2.5kg)', 'Bulk Dry & Canned Goods', 32.40, 'PACKUNITS', 'PU-6X25', 'AMBIENT', TRUE),
-                        ('ART-4003', 'Carnaroli Risotto Rice Catering Sack 10kg', 'Bulk Dry & Canned Goods', 26.50, 'PCS', 'PU-10KG', 'AMBIENT', TRUE),
-                        ('ART-4004', 'Unsalted Culinary Butter Block 2.5kg (4x)', 'Chilled Dairy & Meats', 78.00, 'PACKUNITS', 'PU-4X25', 'CHILLED', TRUE),
-                        ('ART-4005', 'Dry-Aged Beef Striploin Primal Vac-Pack 4kg', 'Chilled Dairy & Meats', 96.00, 'PCS', 'PU-4KG', 'CHILLED', TRUE),
-                        ('ART-4006', 'Grana Padano DOP Wheel Quarter 8kg', 'Chilled Dairy & Meats', 112.00, 'PCS', 'PU-8KG', 'CHILLED', TRUE),
-                        ('ART-4007', 'Skin-On French Fries 9mm Catering Case (4x2.5kg)', 'Frozen Foodservice', 22.80, 'PACKUNITS', 'PU-10KG', 'FROZEN', TRUE),
-                        ('ART-4008', 'IQF Atlantic Cod Portions 160g (30-Count Case)', 'Frozen Foodservice', 64.50, 'PACKUNITS', 'PU-30', 'FROZEN', TRUE),
-                        ('ART-4009', 'IQF Forest Mushroom Medley Foodservice 5x1kg', 'Frozen Foodservice', 38.90, 'PACKUNITS', 'PU-5KG', 'FROZEN', TRUE),
-                        ('ART-4010', 'Espresso Vending Roast Beans 6x1kg Case', 'Beverages & Spirits', 84.00, 'PACKUNITS', 'PU-6KG', 'AMBIENT', TRUE),
-                        ('ART-4011', 'Still & Sparkling Glass Table Water (24x750ml Pallet)', 'Beverages & Spirits', 29.40, 'PACKUNITS', 'PU-24', 'AMBIENT', TRUE),
-                        ('ART-4012', 'Compostable Kraft Takeaway Burger Boxes (500 Case)', 'Packaging & Disposables', 46.00, 'PACKUNITS', 'PU-500', 'AMBIENT', TRUE),
-                        ('ART-4013', 'Heavy-Duty Aluminum Catering Foil 450mm x 75m (4x)', 'Packaging & Disposables', 39.20, 'PACKUNITS', 'PU-4', 'AMBIENT', TRUE)
-                    ON CONFLICT (sku) DO NOTHING;
+                    DO $$
+                    BEGIN
+                        IF EXISTS (SELECT 1 FROM articles LIMIT 1) THEN
+                            INSERT INTO articles (sku, name, category, price, uom, pack_unit_no, temperature_class, active)
+                            VALUES
+                                ('ART-1041', 'Frozen Organic Garden Peas 750g', 'Fresh Produce', 2.35, 'PCS', 'PU-750G', 'FROZEN', TRUE),
+                                ('ART-1042', 'Frozen Wild Blueberries 500g', 'Fresh Produce', 4.40, 'PCS', 'PU-500G', 'FROZEN', TRUE),
+                                ('ART-1043', 'Artisan Vanilla Gelato 500ml', 'Dairy & Chilled', 5.20, 'PCS', 'PU-500ML', 'DEEP_FROZEN', TRUE),
+                                ('ART-1044', 'Deep-Frozen Yellowfin Tuna Steaks 2x140g', 'Fresh & Seafood', 9.90, 'PACKUNITS', 'PU-2X140', 'DEEP_FROZEN', TRUE),
+                                ('ART-1045', 'Frozen Stonebaked Garlic Baguettes (2 Pack)', 'Bakery', 2.85, 'PACKUNITS', 'PU-2', 'FROZEN', TRUE),
+                                ('ART-1046', 'Dark Chocolate Sorbet 500ml', 'Dairy & Chilled', 4.95, 'PCS', 'PU-500ML', 'DEEP_FROZEN', TRUE),
+                                ('ART-2001', 'Heavyweight Organic Cotton Crew Tee — Charcoal', 'Apparel & Tops', 34.00, 'PCS', 'PU-1', 'AMBIENT', TRUE),
+                                ('ART-2002', 'Oxford Button-Down Linen Shirt — Ivory', 'Apparel & Tops', 68.00, 'PCS', 'PU-1', 'AMBIENT', TRUE),
+                                ('ART-2003', 'Selvedge Tapered Denim Jeans — Indigo', 'Bottoms & Outerwear', 115.00, 'PCS', 'PU-1', 'AMBIENT', TRUE),
+                                ('ART-2004', 'Water-Repellent Waxed Field Jacket — Olive', 'Bottoms & Outerwear', 189.00, 'PCS', 'PU-1', 'AMBIENT', TRUE),
+                                ('ART-2005', 'Full-Grain Leather Chelsea Boots — Espresso', 'Footwear', 165.00, 'PACKUNITS', 'PU-PAIR', 'AMBIENT', TRUE),
+                                ('ART-2006', 'Minimalist Suede Court Trainers — Sand', 'Footwear', 110.00, 'PACKUNITS', 'PU-PAIR', 'AMBIENT', TRUE),
+                                ('ART-2007', 'Vegetable-Tanned Crossbody Tote Bag', 'Leather Goods & Bags', 210.00, 'PCS', 'PU-1', 'AMBIENT', TRUE),
+                                ('ART-2008', 'Full-Grain Bridle Leather Belt — Black', 'Leather Goods & Bags', 55.00, 'PCS', 'PU-1', 'AMBIENT', TRUE),
+                                ('ART-2009', 'Fine Merino Ribbed Scarf — Slate', 'Seasonal Accessories', 48.00, 'PCS', 'PU-1', 'AMBIENT', TRUE),
+                                ('ART-2010', 'Acetate Polarized Wayfarer Sunglasses', 'Seasonal Accessories', 92.00, 'PCS', 'PU-1', 'AMBIENT', TRUE),
+                                ('ART-3001', 'Amoxicillin 500mg Capsules (100x Blister Case)', 'Prescription Medications', 42.50, 'PACKUNITS', 'PU-100', 'AMBIENT', TRUE),
+                                ('ART-3002', 'Atorvastatin 20mg Film-Coated Tablets (90x)', 'Prescription Medications', 36.80, 'PACKUNITS', 'PU-90', 'AMBIENT', TRUE),
+                                ('ART-3003', 'Insulin Glargine 100 U/ml Prefilled Pens (5x3ml)', 'Prescription Medications', 128.00, 'PACKUNITS', 'PU-5', 'CHILLED', TRUE),
+                                ('ART-3004', 'Ibuprofen 400mg Liqui-Gels (240x Pharmacy Pack)', 'Over-the-Counter (OTC)', 24.90, 'PACKUNITS', 'PU-240', 'AMBIENT', TRUE),
+                                ('ART-3005', 'Cetirizine 10mg Antihistamine Tabs (180x)', 'Over-the-Counter (OTC)', 19.60, 'PACKUNITS', 'PU-180', 'AMBIENT', TRUE),
+                                ('ART-3006', 'Monoclonal Antibody Infusion Vial 150mg/ml', 'Cold-Chain Biologics', 640.00, 'PCS', 'PU-VIAL', 'CHILLED', TRUE),
+                                ('ART-3007', 'Pneumococcal Conjugate Vaccine (10-Dose Carton)', 'Cold-Chain Biologics', 395.00, 'PACKUNITS', 'PU-10', 'CHILLED', TRUE),
+                                ('ART-3008', 'Frozen Cryopreserved Cellular Therapy Suspension', 'Cold-Chain Biologics', 980.00, 'PCS', 'PU-1', 'FROZEN', TRUE),
+                                ('ART-3009', 'Fresh-Frozen Plasma Reference Reagent 250ml', 'Cold-Chain Biologics', 215.00, 'PCS', 'PU-250ML', 'FROZEN', TRUE),
+                                ('ART-3010', 'Ceramide Barrier Repair Clinical Lotion 400ml (6x)', 'Dermocosmetics', 74.00, 'PACKUNITS', 'PU-6', 'AMBIENT', TRUE),
+                                ('ART-3011', 'Sterile Nitrile Exam Gloves Powder-Free (10x100)', 'Medical Supplies & Devices', 68.50, 'PACKUNITS', 'PU-1000', 'AMBIENT', TRUE),
+                                ('ART-3012', 'Digital Infrared Clinical Thermometer Unit (12x)', 'Medical Supplies & Devices', 156.00, 'PACKUNITS', 'PU-12', 'AMBIENT', TRUE),
+                                ('ART-4001', 'Extra Virgin Olive Oil Gastronomy Tin 5L (4x)', 'Bulk Dry & Canned Goods', 142.00, 'PACKUNITS', 'PU-4X5L', 'AMBIENT', TRUE),
+                                ('ART-4002', 'San Marzano Crushed Tomatoes #10 Can (6x2.5kg)', 'Bulk Dry & Canned Goods', 32.40, 'PACKUNITS', 'PU-6X25', 'AMBIENT', TRUE),
+                                ('ART-4003', 'Carnaroli Risotto Rice Catering Sack 10kg', 'Bulk Dry & Canned Goods', 26.50, 'PCS', 'PU-10KG', 'AMBIENT', TRUE),
+                                ('ART-4004', 'Unsalted Culinary Butter Block 2.5kg (4x)', 'Chilled Dairy & Meats', 78.00, 'PACKUNITS', 'PU-4X25', 'CHILLED', TRUE),
+                                ('ART-4005', 'Dry-Aged Beef Striploin Primal Vac-Pack 4kg', 'Chilled Dairy & Meats', 96.00, 'PCS', 'PU-4KG', 'CHILLED', TRUE),
+                                ('ART-4006', 'Grana Padano DOP Wheel Quarter 8kg', 'Chilled Dairy & Meats', 112.00, 'PCS', 'PU-8KG', 'CHILLED', TRUE),
+                                ('ART-4007', 'Skin-On French Fries 9mm Catering Case (4x2.5kg)', 'Frozen Foodservice', 22.80, 'PACKUNITS', 'PU-10KG', 'FROZEN', TRUE),
+                                ('ART-4008', 'IQF Atlantic Cod Portions 160g (30-Count Case)', 'Frozen Foodservice', 64.50, 'PACKUNITS', 'PU-30', 'FROZEN', TRUE),
+                                ('ART-4009', 'IQF Forest Mushroom Medley Foodservice 5x1kg', 'Frozen Foodservice', 38.90, 'PACKUNITS', 'PU-5KG', 'FROZEN', TRUE),
+                                ('ART-4010', 'Espresso Vending Roast Beans 6x1kg Case', 'Beverages & Spirits', 84.00, 'PACKUNITS', 'PU-6KG', 'AMBIENT', TRUE),
+                                ('ART-4011', 'Still & Sparkling Glass Table Water (24x750ml Pallet)', 'Beverages & Spirits', 29.40, 'PACKUNITS', 'PU-24', 'AMBIENT', TRUE),
+                                ('ART-4012', 'Compostable Kraft Takeaway Burger Boxes (500 Case)', 'Packaging & Disposables', 46.00, 'PACKUNITS', 'PU-500', 'AMBIENT', TRUE),
+                                ('ART-4013', 'Heavy-Duty Aluminum Catering Foil 450mm x 75m (4x)', 'Packaging & Disposables', 39.20, 'PACKUNITS', 'PU-4', 'AMBIENT', TRUE)
+                            ON CONFLICT (sku) DO NOTHING;
+                        END IF;
+                    END $$;
                     """,
                 ]
                 for stmt in ddl_statements:

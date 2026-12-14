@@ -204,6 +204,7 @@ class Settings(BaseSettings):
     KEYCLOAK_AUDIENCE: str = ""
     ORDER_MANAGER_RESOURCE_ID: str = "order-manager"
     ORDER_MANAGER_ROLE: str = "operator"
+    ADMIN_ROLE: str = "pac-admin"
 
     # External OMS Gateway (Configurable REST/JSON + CloudEvents Integration)
     OMS_API_BASE_URL: str
@@ -227,9 +228,10 @@ class Settings(BaseSettings):
     OMS_CUSTOM_HEADERS_FILE: str = ""
     OMS_REQUEST_TIMEOUT_SECONDS: float = 30.0
 
-    # JSON Region & Business Profile Directories
+    # JSON Region, Business Profile & Article Ingest Paths
     REGION_PROFILES_DIR: str = "/etc/phedron/config/regions"
     BUSINESS_PROFILES_DIR: str = "/etc/phedron/config/businesses"
+    ARTICLES_INGEST_FILE: str = "/etc/phedron/config/articles/articles.json"
 
     # Scheduler
     SCHEDULER_ENABLED: bool = False

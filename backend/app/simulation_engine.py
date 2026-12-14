@@ -137,6 +137,9 @@ class SimulationManager:
         self._state_lock = asyncio.Lock()
         self._scheduler_task: asyncio.Task[None] | None = None
 
+    def has_active_simulations(self) -> bool:
+        return any(run.status in ("queued", "running") for run in self._runs.values())
+
     async def start_simulation(
         self,
         *,

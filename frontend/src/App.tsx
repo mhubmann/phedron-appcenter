@@ -7,6 +7,7 @@ import {
   logoutFromKeycloak,
   startSessionLifecycleMonitor,
 } from './auth/keycloak';
+import { AdminPanel } from './components/AdminPanel';
 import { AppHub } from './components/AppHub';
 import { CatalogCustomersView } from './components/CatalogCustomersView';
 import { ManualView } from './components/ManualView';
@@ -28,7 +29,7 @@ import type {
   TransientPermissions,
 } from './types/api';
 
-type ActiveView = 'hub' | 'order-manager' | 'catalog' | 'history' | 'manual';
+type ActiveView = 'hub' | 'order-manager' | 'catalog' | 'history' | 'admin' | 'manual';
 
 export default function App() {
   const { t } = usePreferences();
@@ -63,6 +64,7 @@ export default function App() {
     setCustomers([]);
     setRuns([]);
     setActiveRun(null);
+    setView((prev) => (prev === 'admin' ? 'hub' : prev));
   }, []);
 
   const loadWorkspaceData = useCallback(async () => {
@@ -82,9 +84,11 @@ export default function App() {
       setArticles(articlesRes);
       setCustomers(customersRes);
       setRuns(runsRes);
-      if (runsRes.length > 0) {
-        setActiveRun((prev) => prev ?? runsRes[0]);
-      }
+      setActiveRun((prev) => {
+        if (runsRes.length === 0) return null;
+        if (prev && runsRes.some((r) => r.id === prev.id)) return prev;
+        return runsRes[0];
+      });
     } catch (err) {
       setDataError(err instanceof Error ? err.message : 'Unable to load workspace data.');
     } finally {
@@ -139,6 +143,22 @@ export default function App() {
     });
   }, [authenticated, keycloakConfigured, clearTransientWorkspace]);
 
+  const hasOperatorPermission = !keycloakConfigured || Boolean(permissions?.orderManagerOperator);
+  const hasAdminPermission = !keycloakConfigured || Boolean(permissions?.pacAdmin);
+  const hasAnyRolePermission = hasOperatorPermission || hasAdminPermission;
+  const canCallApi = Boolean(
+    runtimeCfg.API_BASE_URL && (!keycloakConfigured || (authenticated && hasOperatorPermission))
+  );
+  const canCallAdminApi = Boolean(
+    runtimeCfg.API_BASE_URL && (!keycloakConfigured || (authenticated && hasAdminPermission))
+  );
+
+  useEffect(() => {
+    if (view === 'admin' && !hasAdminPermission) {
+      setView('hub');
+    }
+  }, [view, hasAdminPermission]);
+
   const handleRunStarted = (newRun: SimulationRun) => {
     setActiveRun(newRun);
     setRuns((prev) => [newRun, ...prev]);
@@ -148,11 +168,6 @@ export default function App() {
     setActiveRun(updatedRun);
     setRuns((prev) => prev.map((r) => (r.id === updatedRun.id ? updatedRun : r)));
   }, []);
-
-  const hasOperatorPermission = !keycloakConfigured || Boolean(permissions?.orderManagerOperator);
-  const canCallApi = Boolean(
-    runtimeCfg.API_BASE_URL && (!keycloakConfigured || (authenticated && hasOperatorPermission))
-  );
 
   if (!authReady) {
     return (
@@ -237,6 +252,19 @@ export default function App() {
             >
               {t('nav.history')}
             </button>
+            {hasAdminPermission && (
+              <button
+                type="button"
+                onClick={() => setView('admin')}
+                className={`whitespace-nowrap shrink-0 transition-colors ${
+                  view === 'admin'
+                    ? 'text-[#070c12] dark:text-white font-semibold underline decoration-cyan-600 dark:decoration-cyan-400 decoration-2 underline-offset-8'
+                    : 'text-slate-600 dark:text-slate-300 hover:text-[#070c12] dark:hover:text-white'
+                }`}
+              >
+                {t('nav.admin')}
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setView('manual')}
@@ -268,6 +296,7 @@ export default function App() {
               user={user}
               permissions={permissions}
               orderManagerRole={runtimeCfg.ORDER_MANAGER_ROLE}
+              adminRole={runtimeCfg.ADMIN_ROLE}
               onLogin={() => void loginWithKeycloak()}
               onLogout={() => void logoutFromKeycloak()}
             />
@@ -326,6 +355,19 @@ export default function App() {
           >
             {t('nav.history')}
           </button>
+          {hasAdminPermission && (
+            <button
+              type="button"
+              onClick={() => setView('admin')}
+              className={`whitespace-nowrap shrink-0 ${
+                view === 'admin'
+                  ? 'text-cyan-700 dark:text-cyan-300 font-semibold'
+                  : 'text-slate-600 dark:text-slate-400'
+              }`}
+            >
+              {t('nav.admin')}
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setView('manual')}
@@ -383,7 +425,7 @@ export default function App() {
           </div>
         )}
 
-        {authenticated && !hasOperatorPermission && (
+        {authenticated && !hasAnyRolePermission && (
           <div className="relative overflow-hidden rounded-xl border border-cyan-400/30 bg-[#070d14] p-7 text-white space-y-5">
             <PhedronWireframeBackdrop className="absolute inset-0 h-full w-full opacity-40" />
             <div
@@ -439,13 +481,20 @@ export default function App() {
 
         {view === 'manual' && <ManualView />}
 
-        {view !== 'manual' && (!authenticated || hasOperatorPermission) && !terminatedReason && (
+        {view !== 'manual' && (!authenticated || hasAnyRolePermission) && !terminatedReason && (
           <>
             {view === 'hub' && (
               <AppHub
-                onOpenOrderManager={() => setView('order-manager')}
-                onOpenCatalog={() => setView('catalog')}
-                onOpenHistory={() => setView('history')}
+                onOpenOrderManager={() => {
+                  if (hasOperatorPermission) setView('order-manager');
+                  else if (hasAdminPermission) setView('admin');
+                }}
+                onOpenCatalog={() => {
+                  if (hasOperatorPermission) setView('catalog');
+                }}
+                onOpenHistory={() => {
+                  if (hasOperatorPermission) setView('history');
+                }}
                 areaProfileCount={areaProfiles.length}
                 businessProfileCount={businessProfiles.length}
                 articleCount={articles.length}
@@ -455,7 +504,7 @@ export default function App() {
               />
             )}
 
-            {view === 'order-manager' && (
+            {view === 'order-manager' && hasOperatorPermission && (
               <OrderManagerPanel
                 areaProfiles={areaProfiles}
                 businessProfiles={businessProfiles}
@@ -466,7 +515,7 @@ export default function App() {
               />
             )}
 
-            {view === 'catalog' && (
+            {view === 'catalog' && hasOperatorPermission && (
               <CatalogCustomersView
                 articles={articles}
                 customers={customers}
@@ -477,7 +526,7 @@ export default function App() {
               />
             )}
 
-            {view === 'history' && (
+            {view === 'history' && hasOperatorPermission && (
               <RunHistoryView
                 runs={runs}
                 onInspectRun={(run) => {
@@ -486,6 +535,18 @@ export default function App() {
                 }}
                 onRefresh={() => void loadWorkspaceData()}
                 loading={loadingData}
+              />
+            )}
+
+            {view === 'admin' && hasAdminPermission && (
+              <AdminPanel
+                canCallApi={canCallAdminApi}
+                adminRole={runtimeCfg.ADMIN_ROLE}
+                onDatabaseMutated={() => {
+                  if (canCallApi) {
+                    void loadWorkspaceData();
+                  }
+                }}
               />
             )}
           </>

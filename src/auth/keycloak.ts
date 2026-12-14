@@ -99,8 +99,13 @@ function extractPermissionsFromUserInfo(
   const prefixedRole = `${cfg.ORDER_MANAGER_RESOURCE_ID}:${requiredRole}`;
   const orderManagerOperator = roleSet.has(requiredRole) || roleSet.has(prefixedRole);
 
+  const adminRole = cfg.ADMIN_ROLE;
+  const prefixedAdminRole = `${cfg.ORDER_MANAGER_RESOURCE_ID}:${adminRole}`;
+  const pacAdmin = roleSet.has(adminRole) || roleSet.has(prefixedAdminRole);
+
   return {
     orderManagerOperator,
+    pacAdmin,
     roles: Array.from(roleSet),
     groups,
   };

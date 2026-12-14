@@ -4,6 +4,7 @@ export interface RuntimeEnv {
   KEYCLOAK_CLIENT_ID: string;
   ORDER_MANAGER_RESOURCE_ID: string;
   ORDER_MANAGER_ROLE: string;
+  ADMIN_ROLE: string;
   SESSION_IDLE_TIMEOUT_SECONDS: number;
   API_BASE_URL: string;
 }
@@ -16,6 +17,7 @@ declare global {
       KEYCLOAK_CLIENT_ID: string;
       ORDER_MANAGER_RESOURCE_ID: string;
       ORDER_MANAGER_ROLE: string;
+      ADMIN_ROLE: string;
       SESSION_IDLE_TIMEOUT_SECONDS: string | number;
       API_BASE_URL: string;
     }>;
@@ -36,6 +38,8 @@ export function getRuntimeConfig(): RuntimeEnv {
       winEnv.ORDER_MANAGER_RESOURCE_ID || import.meta.env.VITE_ORDER_MANAGER_RESOURCE_ID || 'order-manager',
     ORDER_MANAGER_ROLE:
       winEnv.ORDER_MANAGER_ROLE || import.meta.env.VITE_ORDER_MANAGER_ROLE || 'operator',
+    ADMIN_ROLE:
+      winEnv.ADMIN_ROLE || import.meta.env.VITE_ADMIN_ROLE || 'pac-admin',
     SESSION_IDLE_TIMEOUT_SECONDS: Number.isFinite(rawTimeout) && rawTimeout >= 30 ? rawTimeout : 900,
     API_BASE_URL: (winEnv.API_BASE_URL || import.meta.env.VITE_API_BASE_URL || '').replace(/\/+$/, ''),
   };

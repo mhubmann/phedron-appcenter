@@ -70,6 +70,7 @@ All containers read settings from `.env` / container environment variables:
 | `HOST_PROFILES_DIR` | `./backend/config` | Host folder containing JSON profile configs mounted into `/etc/phedron/config:ro,Z`. |
 | `REGION_PROFILES_DIR` | `/etc/phedron/config/regions` | Directory of region config files; all `*.json` files directly under this directory (`at.json`, `es.json`, `gb.json`, `mx.json`, etc.) are loaded into PostgreSQL. |
 | `BUSINESS_PROFILES_DIR` | `/etc/phedron/config/businesses` | Directory of business config files; all `*.json` files directly under this directory (`retail-div47.json`, `wholesale-div46.json`, etc.) are loaded into PostgreSQL. |
+| `ARTICLES_INGEST_FILE` | `/etc/phedron/config/articles/articles.json` | Provisioned JSON catalog file (81 temperature-classified SKUs) ingested during Admin DB Initialization. |
 | `API_BASE_URL` | `https://localhost:8443` | Backend HTTPS URL injected into the PWA via `/env-config.js`. |
 | `CORS_ORIGINS` | `https://localhost:8080,http://localhost:8080` | Comma-separated allowed origins for FastAPI CORS middleware. |
 | `BACKEND_PORT` / `FRONTEND_PORT` | `8443` / `8080` | Host port mappings exposed by Podman / Docker Compose. |
@@ -195,14 +196,15 @@ User access uses **OIDC (Authorization Code Flow + PKCE)** for authentication an
 | `KEYCLOAK_CLIENT_ID` | `order-manager-pwa` | Public OIDC PKCE client ID used by the PWA and verified (`azp`/`aud`) by the backend. |
 | `KEYCLOAK_AUDIENCE` | `order-manager-pwa` | Optional explicit `aud` claim check on backend JWT verification. |
 | `ORDER_MANAGER_RESOURCE_ID` | `order-manager` | Client/application resource key inspected in Keycloak UserInfo `resource_access`. |
-| `ORDER_MANAGER_ROLE` | `operator` | Required permission profile role for Order Manager access. |
+| `ORDER_MANAGER_ROLE` | `operator` | Required permission profile role for Order Manager, Catalog, and Run History access. |
+| `ADMIN_ROLE` | `pac-admin` | Phedron Application Center administrator role granting exclusive visibility and API access to the Admin section (`DB Init` & `DB Reorg`). |
 | `SESSION_IDLE_TIMEOUT_SECONDS` | `900` | Inactivity timeout (seconds) before tokens are revoked and the session terminates. |
 
 ### Group-to-Role Orchestration via UserInfo (Not ID Token)
 
 - Permissions are **queried from Keycloak's `/protocol/openid-connect/userinfo` endpoint** by both the PWA and the FastAPI backend—never extracted from ID tokens.
-- In Keycloak, map your user groups to the **`operator`** role under the `order-manager` client (or `KEYCLOAK_CLIENT_ID`) and enable the UserInfo mapper so `resource_access.<resource>.roles` (or `roles` / `permissions`) includes `operator`.
-- Users without the `operator` role are denied access (`403 Forbidden` on API calls and an Access Restricted screen in the UI).
+- In Keycloak, map your operator groups to **`operator`** and platform administrator groups to **`pac-admin`** under the `order-manager` client (or `KEYCLOAK_CLIENT_ID`), and enable the UserInfo mapper so `resource_access.<resource>.roles` (or `roles` / `permissions`) includes those roles.
+- Users without the required role are denied access (`403 Forbidden` on API calls). The **Admin** navigation entry and view are completely hidden in the PWA unless **`pac-admin`** is granted in UserInfo, and every `/api/admin/*` endpoint enforces `pac-admin` independently on the backend.
 
 ### Active Refresh, Inactivity Revocation & Logout
 
@@ -295,3 +297,22 @@ Business profiles follow the **`supplychain.config.v1` (`v1.1`)** Protobuf contr
 - **Average Order Lines (`average_order_lines`):** Target mean number of order lines per customer order.
 - **Outlier Exceed Percentage (`outlier_exceed_percentage`, default `10%`):** Upper-tail outlier cap above the average. For example, an average of `30` lines with `50%` configured allows outlier orders up to `45` lines. Computed line counts are always rounded to a **natural number (`>= 1`)**.
 - **Temperature Contribution (`temperature_contribution`):** Optional list of `{ "temperature_class", "contribution_factor" }` entries (`contribution_factor` in `1..100`, total `<= 100`) spanning `AMBIENT`, `CHILLED`, `FROZEN`, `CONTROLLED_ROOM`, and `DEEP_FROZEN`. When omitted or empty, articles are assigned arbitrarily across temperature zones; if the sum is under `100`, the remaining share is allocated across all eligible zones.
+
+---
+
+## 7. Database Administration (`pac-admin` — DB Init & DB Reorg)
+
+Platform administrators holding the Keycloak `ADMIN_ROLE` (`pac-admin`) gain access to the **Admin** console in the PWA (`GET /api/admin/db/status`, `POST /api/admin/db/init`, `POST /api/admin/db/reorg`, backed by `phedron.db.v1.PhedronDatabaseService` gRPC RPCs `GetDatabaseStatus`, `InitializeDatabase`, `ReorganizeDatabase`).
+
+### DB Initialization (`InitializeDatabase`)
+
+- **Virgin Database Detection:** A database is considered virgin only when `articles`, `customers`, and `simulation_runs` all have `0` rows. `db-grpc` provisions PostgreSQL tables and syncs JSON region/business profiles idempotently without auto-populating articles on an empty database, allowing explicit Admin DB Init on fresh deployments.
+- **Git-Style Erasure Guard:** If the database already contains any records (`is_virgin = false`), direct initialization is blocked. Both the Admin UI and the `db-grpc` service require `force_reinit = true` and an exact confirmation keyword (`REINIT-DATABASE`) typed interactively before wiping `simulation_runs`, `customer_addresses`, `customers`, and `articles`. If any simulation is currently `queued` or `running`, initialization is rejected with HTTP `409 Conflict`.
+- **Master Article Ingest & Empty Customers:** Catalog master records are parsed from `ARTICLES_INGEST_FILE` (`/etc/phedron/config/articles/articles.json`, 81 SKUs across `ART-1001`–`ART-4013`) and bulk-loaded inside an atomic transaction alongside `area_profiles` and `business_profiles`. Customer tables (`customers`, `customer_addresses`) remain intentionally empty so virtual shoppers synthesize realistic regional records on demand via `Faker`.
+
+### DB Reorganization (`ReorganizeDatabase`)
+
+- **Retention Cutoff (`today - N days`):** Accepts an integer `retention_days` window (default **`30`**, range `0–3650`). All eligible operational records strictly older than `UTC_NOW() - N days` are removed inside an atomic CTE/delete transaction:
+  - Finished `simulation_runs` (`status NOT IN ('queued', 'running')` and `COALESCE(finished_at, started_at) < cutoff_at`).
+  - Stale `customers` (`created_at < cutoff_at`) together with their cascaded child `customer_addresses`.
+- **Master Data Preservation & Space Reclamation:** Master tables (`area_profiles`, `business_profiles`, `articles`) are never modified or truncated during reorganization. Immediately after commit, `db-grpc` executes `VACUUM ANALYZE` on `simulation_runs`, `customer_addresses`, and `customers` outside the transaction block to reclaim PostgreSQL disk pages and refresh query planner statistics.

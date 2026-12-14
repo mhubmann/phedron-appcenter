@@ -31,6 +31,7 @@ interface UserMenuProps {
   user: AuthUser | null;
   permissions: TransientPermissions | null;
   orderManagerRole: string;
+  adminRole?: string;
   onLogin: () => void;
   onLogout: () => void;
 }
@@ -41,6 +42,7 @@ export const UserMenu: React.FC<UserMenuProps> = ({
   user,
   permissions,
   orderManagerRole,
+  adminRole = 'pac-admin',
   onLogin,
   onLogout,
 }) => {
@@ -140,6 +142,7 @@ export const UserMenu: React.FC<UserMenuProps> = ({
                     permissions?.orderManagerOperator
                       ? t('auth.operatorRole', { role: orderManagerRole })
                       : null,
+                    permissions?.pacAdmin ? t('auth.adminRole', { role: adminRole }) : null,
                   ]
                     .filter(Boolean)
                     .join(' · ') || t('auth.signedInAs')

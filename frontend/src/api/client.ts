@@ -1,6 +1,10 @@
 import { ensureValidAccessToken } from '../auth/keycloak';
 import { getRuntimeConfig } from '../config/runtime';
 import type {
+  AdminDbInitRequest,
+  AdminDbInitResult,
+  AdminDbReorgResult,
+  AdminDbStatus,
   AreaProfile,
   Article,
   BusinessProfile,
@@ -72,5 +76,17 @@ export const apiClient = {
   cancelSimulation: (runId: string) =>
     apiFetch<{ status: string }>(`/api/simulations/${runId}/cancel`, {
       method: 'POST',
+    }),
+  getAdminDbStatus: (retentionDays = 30) =>
+    apiFetch<AdminDbStatus>(`/api/admin/db/status?retention_days=${encodeURIComponent(retentionDays)}`),
+  initializeAdminDb: (payload: AdminDbInitRequest) =>
+    apiFetch<AdminDbInitResult>('/api/admin/db/init', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  reorganizeAdminDb: (retentionDays: number) =>
+    apiFetch<AdminDbReorgResult>('/api/admin/db/reorg', {
+      method: 'POST',
+      body: JSON.stringify({ retention_days: retentionDays }),
     }),
 };

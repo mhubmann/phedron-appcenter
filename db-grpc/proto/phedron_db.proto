@@ -21,6 +21,9 @@ service PhedronDatabaseService {
   rpc UpdateSimulationRunProgress (UpdateSimulationRunProgressRequest) returns (UpdateSimulationRunProgressResponse);
   rpc GetSimulationRun (GetSimulationRunRequest) returns (SimulationRunMessage);
   rpc ListSimulationRuns (ListSimulationRunsRequest) returns (ListSimulationRunsResponse);
+  rpc GetDatabaseStatus (GetDatabaseStatusRequest) returns (GetDatabaseStatusResponse);
+  rpc InitializeDatabase (InitializeDatabaseRequest) returns (InitializeDatabaseResponse);
+  rpc ReorganizeDatabase (ReorganizeDatabaseRequest) returns (ReorganizeDatabaseResponse);
 }
 
 enum CustomerType {
@@ -282,4 +285,57 @@ message ListSimulationRunsRequest {
 
 message ListSimulationRunsResponse {
   repeated SimulationRunMessage runs = 1;
+}
+
+message TableStatsMessage {
+  string table_name = 1;
+  string table_kind = 2;
+  int64 row_count = 3;
+  int64 reorg_eligible_count = 4;
+  int64 size_bytes = 5;
+}
+
+message GetDatabaseStatusRequest {
+  int32 retention_days = 1;
+}
+
+message GetDatabaseStatusResponse {
+  bool is_virgin = 1;
+  string confirmation_keyword = 2;
+  string articles_ingest_source = 3;
+  int32 articles_ingest_count = 4;
+  int32 retention_days = 5;
+  string cutoff_at = 6;
+  repeated TableStatsMessage tables = 7;
+}
+
+message InitializeDatabaseRequest {
+  bool force_reinit = 1;
+  string confirmation_keyword = 2;
+}
+
+message InitializeDatabaseResponse {
+  bool was_virgin = 1;
+  int32 articles_loaded = 2;
+  int32 area_profiles_synced = 3;
+  int32 business_profiles_synced = 4;
+  int64 cleared_articles = 5;
+  int64 cleared_customers = 6;
+  int64 cleared_customer_addresses = 7;
+  int64 cleared_simulation_runs = 8;
+  repeated TableStatsMessage tables = 9;
+}
+
+message ReorganizeDatabaseRequest {
+  int32 retention_days = 1;
+}
+
+message ReorganizeDatabaseResponse {
+  int32 retention_days = 1;
+  string cutoff_at = 2;
+  int64 deleted_simulation_runs = 3;
+  int64 deleted_customers = 4;
+  int64 deleted_customer_addresses = 5;
+  bool vacuumed = 6;
+  repeated TableStatsMessage tables = 7;
 }

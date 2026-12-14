@@ -2,7 +2,7 @@ import asyncio
 import json
 import re
 import signal
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from uuid import UUID
 import asyncpg
@@ -16,7 +16,9 @@ from .generated import (
     region_profile_pb2,
     region_profile_pb2_grpc,
 )
-from .profile_sync import ProfileSyncManager, RegionProfileConfig
+from .profile_sync import ProfileSyncManager, RegionProfileConfig, load_articles_ingest
+
+DB_INIT_CONFIRMATION_KEYWORD = "REINIT-DATABASE"
 
 
 _CUSTOMER_NO_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
@@ -323,10 +325,89 @@ def _to_simulation_run_msg(row: asyncpg.Record) -> phedron_db_pb2.SimulationRunM
     )
 
 
+_DB_TABLE_DEFINITIONS: tuple[tuple[str, str], ...] = (
+    ("area_profiles", "master"),
+    ("business_profiles", "master"),
+    ("articles", "master"),
+    ("customers", "operational"),
+    ("customer_addresses", "operational"),
+    ("simulation_runs", "operational"),
+)
+
+
+async def _collect_table_stats(
+    conn: asyncpg.Connection, cutoff_at: datetime
+) -> list[phedron_db_pb2.TableStatsMessage]:
+    row_counts = {
+        "area_profiles": int(await conn.fetchval("SELECT COUNT(*) FROM area_profiles") or 0),
+        "business_profiles": int(await conn.fetchval("SELECT COUNT(*) FROM business_profiles") or 0),
+        "articles": int(await conn.fetchval("SELECT COUNT(*) FROM articles") or 0),
+        "customers": int(await conn.fetchval("SELECT COUNT(*) FROM customers") or 0),
+        "customer_addresses": int(
+            await conn.fetchval("SELECT COUNT(*) FROM customer_addresses") or 0
+        ),
+        "simulation_runs": int(await conn.fetchval("SELECT COUNT(*) FROM simulation_runs") or 0),
+    }
+    eligible_counts = {
+        "area_profiles": 0,
+        "business_profiles": 0,
+        "articles": 0,
+        "customers": int(
+            await conn.fetchval("SELECT COUNT(*) FROM customers WHERE created_at < $1", cutoff_at)
+            or 0
+        ),
+        "customer_addresses": int(
+            await conn.fetchval(
+                """
+                SELECT COUNT(*) FROM customer_addresses ca
+                JOIN customers c ON c.id = ca.customer_id
+                WHERE c.created_at < $1
+                """,
+                cutoff_at,
+            )
+            or 0
+        ),
+        "simulation_runs": int(
+            await conn.fetchval(
+                """
+                SELECT COUNT(*) FROM simulation_runs
+                WHERE status NOT IN ('queued', 'running')
+                  AND COALESCE(finished_at, started_at) < $1
+                """,
+                cutoff_at,
+            )
+            or 0
+        ),
+    }
+
+    stats: list[phedron_db_pb2.TableStatsMessage] = []
+    for table_name, table_kind in _DB_TABLE_DEFINITIONS:
+        size_bytes = int(
+            await conn.fetchval(
+                "SELECT CASE WHEN to_regclass($1) IS NOT NULL THEN pg_total_relation_size(to_regclass($1)) ELSE 0 END",
+                table_name,
+            )
+            or 0
+        )
+        stats.append(
+            phedron_db_pb2.TableStatsMessage(
+                table_name=table_name,
+                table_kind=table_kind,
+                row_count=row_counts[table_name],
+                reorg_eligible_count=eligible_counts[table_name],
+                size_bytes=size_bytes,
+            )
+        )
+    return stats
+
+
 class PhedronDatabaseServicer(phedron_db_pb2_grpc.PhedronDatabaseServiceServicer):
-    def __init__(self, pool: asyncpg.Pool, sync_manager: ProfileSyncManager) -> None:
+    def __init__(
+        self, pool: asyncpg.Pool, sync_manager: ProfileSyncManager, settings: Settings
+    ) -> None:
         self._pool = pool
         self._sync_manager = sync_manager
+        self._settings = settings
 
     async def HealthCheck(self, request, context):
         async with self._pool.acquire() as conn:
@@ -719,6 +800,196 @@ class PhedronDatabaseServicer(phedron_db_pb2_grpc.PhedronDatabaseServiceServicer
             runs=[_to_simulation_run_msg(row) for row in rows]
         )
 
+    async def GetDatabaseStatus(self, request, context):
+        retention_days = int(request.retention_days)
+        if retention_days < 0 or retention_days > 3650:
+            await context.abort(
+                grpc.StatusCode.INVALID_ARGUMENT,
+                "retention_days must be between 0 and 3650",
+            )
+
+        await self._sync_manager.ensure_schema_and_sync(self._pool)
+        ingest_path, ingest_doc = load_articles_ingest(self._settings)
+        cutoff_at = datetime.now(timezone.utc) - timedelta(days=retention_days)
+
+        async with self._pool.acquire() as conn:
+            tables = await _collect_table_stats(conn, cutoff_at)
+
+        counts_by_name = {t.table_name: t.row_count for t in tables}
+        is_virgin = (
+            counts_by_name.get("articles", 0) == 0
+            and counts_by_name.get("customers", 0) == 0
+            and counts_by_name.get("simulation_runs", 0) == 0
+        )
+        return phedron_db_pb2.GetDatabaseStatusResponse(
+            is_virgin=is_virgin,
+            confirmation_keyword=DB_INIT_CONFIRMATION_KEYWORD,
+            articles_ingest_source=ingest_path.name,
+            articles_ingest_count=len(ingest_doc.articles),
+            retention_days=retention_days,
+            cutoff_at=cutoff_at.isoformat(),
+            tables=tables,
+        )
+
+    async def InitializeDatabase(self, request, context):
+        await self._sync_manager.ensure_schema_and_sync(self._pool)
+        _, ingest_doc = load_articles_ingest(self._settings)
+
+        async with self._pool.acquire() as conn:
+            async with conn.transaction():
+                active_runs = int(
+                    await conn.fetchval(
+                        "SELECT COUNT(*) FROM simulation_runs WHERE status IN ('queued', 'running')"
+                    )
+                    or 0
+                )
+                if active_runs > 0:
+                    await context.abort(
+                        grpc.StatusCode.FAILED_PRECONDITION,
+                        "Cannot re-initialize database while simulations are queued or running.",
+                    )
+
+                cleared_articles = int(await conn.fetchval("SELECT COUNT(*) FROM articles") or 0)
+                cleared_customers = int(await conn.fetchval("SELECT COUNT(*) FROM customers") or 0)
+                cleared_addresses = int(
+                    await conn.fetchval("SELECT COUNT(*) FROM customer_addresses") or 0
+                )
+                cleared_runs = int(
+                    await conn.fetchval("SELECT COUNT(*) FROM simulation_runs") or 0
+                )
+                was_virgin = (
+                    cleared_articles == 0 and cleared_customers == 0 and cleared_runs == 0
+                )
+
+                if not was_virgin:
+                    if (
+                        not request.force_reinit
+                        or request.confirmation_keyword.strip() != DB_INIT_CONFIRMATION_KEYWORD
+                    ):
+                        await context.abort(
+                            grpc.StatusCode.FAILED_PRECONDITION,
+                            f"Database already contains data. Enter confirmation keyword '{DB_INIT_CONFIRMATION_KEYWORD}' to re-initialize.",
+                        )
+
+                await conn.execute(
+                    "TRUNCATE TABLE simulation_runs, customer_addresses, customers, articles RESTART IDENTITY;"
+                )
+                await conn.executemany(
+                    """
+                    INSERT INTO articles (
+                        sku, name, category, price, uom, pack_unit_no, temperature_class, active
+                    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+                    ON CONFLICT (sku) DO UPDATE SET
+                        name = EXCLUDED.name,
+                        category = EXCLUDED.category,
+                        price = EXCLUDED.price,
+                        uom = EXCLUDED.uom,
+                        pack_unit_no = EXCLUDED.pack_unit_no,
+                        temperature_class = EXCLUDED.temperature_class,
+                        active = EXCLUDED.active
+                    """,
+                    [
+                        (
+                            item.sku.strip(),
+                            item.name.strip(),
+                            item.category.strip(),
+                            float(item.price),
+                            item.uom.strip(),
+                            item.pack_unit_no.strip(),
+                            item.temperature_class,
+                            bool(item.active),
+                        )
+                        for item in ingest_doc.articles
+                    ],
+                )
+
+        _, area_count, bp_count = await self._sync_manager.ensure_schema_and_sync(
+            self._pool, force=True
+        )
+        cutoff_at = datetime.now(timezone.utc) - timedelta(days=30)
+        async with self._pool.acquire() as conn:
+            tables = await _collect_table_stats(conn, cutoff_at)
+
+        return phedron_db_pb2.InitializeDatabaseResponse(
+            was_virgin=was_virgin,
+            articles_loaded=len(ingest_doc.articles),
+            area_profiles_synced=area_count,
+            business_profiles_synced=bp_count,
+            cleared_articles=cleared_articles,
+            cleared_customers=cleared_customers,
+            cleared_customer_addresses=cleared_addresses,
+            cleared_simulation_runs=cleared_runs,
+            tables=tables,
+        )
+
+    async def ReorganizeDatabase(self, request, context):
+        retention_days = int(request.retention_days)
+        if retention_days < 0 or retention_days > 3650:
+            await context.abort(
+                grpc.StatusCode.INVALID_ARGUMENT,
+                "retention_days must be between 0 and 3650",
+            )
+
+        await self._sync_manager.ensure_schema_and_sync(self._pool)
+        cutoff_at = datetime.now(timezone.utc) - timedelta(days=retention_days)
+
+        async with self._pool.acquire() as conn:
+            async with conn.transaction():
+                deleted_runs = int(
+                    await conn.fetchval(
+                        """
+                        WITH deleted AS (
+                            DELETE FROM simulation_runs
+                            WHERE status NOT IN ('queued', 'running')
+                              AND COALESCE(finished_at, started_at) < $1
+                            RETURNING id
+                        )
+                        SELECT COUNT(*) FROM deleted
+                        """,
+                        cutoff_at,
+                    )
+                    or 0
+                )
+                row_counts = await conn.fetchrow(
+                    """
+                    WITH target_customers AS (
+                        SELECT id FROM customers WHERE created_at < $1
+                    ),
+                    deleted_addresses AS (
+                        DELETE FROM customer_addresses
+                        WHERE customer_id IN (SELECT id FROM target_customers)
+                        RETURNING id
+                    ),
+                    deleted_customers AS (
+                        DELETE FROM customers
+                        WHERE id IN (SELECT id FROM target_customers)
+                        RETURNING id
+                    )
+                    SELECT
+                        (SELECT COUNT(*) FROM deleted_addresses) AS deleted_addresses,
+                        (SELECT COUNT(*) FROM deleted_customers) AS deleted_customers
+                    """,
+                    cutoff_at,
+                )
+                deleted_addresses = int(row_counts["deleted_addresses"] or 0) if row_counts else 0
+                deleted_customers = int(row_counts["deleted_customers"] or 0) if row_counts else 0
+
+            # VACUUM ANALYZE must execute outside a transaction block in PostgreSQL.
+            await conn.execute("VACUUM ANALYZE simulation_runs;")
+            await conn.execute("VACUUM ANALYZE customer_addresses;")
+            await conn.execute("VACUUM ANALYZE customers;")
+            tables = await _collect_table_stats(conn, cutoff_at)
+
+        return phedron_db_pb2.ReorganizeDatabaseResponse(
+            retention_days=retention_days,
+            cutoff_at=cutoff_at.isoformat(),
+            deleted_simulation_runs=deleted_runs,
+            deleted_customers=deleted_customers,
+            deleted_customer_addresses=deleted_addresses,
+            vacuumed=True,
+            tables=tables,
+        )
+
 
 class RegionProfileContractServicer(region_profile_pb2_grpc.RegionProfileServiceServicer):
     """Implements the regionprofile.v1.RegionProfileService gRPC contract."""
@@ -888,7 +1159,7 @@ async def serve() -> None:
         ]
     )
 
-    servicer = PhedronDatabaseServicer(pool, sync_manager)
+    servicer = PhedronDatabaseServicer(pool, sync_manager, settings)
     phedron_db_pb2_grpc.add_PhedronDatabaseServiceServicer_to_server(servicer, server)
 
     region_servicer = RegionProfileContractServicer(pool, sync_manager)

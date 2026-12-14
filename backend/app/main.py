@@ -6,12 +6,18 @@ from fastapi import Depends, FastAPI, HTTPException, Query, Request, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from .auth import require_order_manager_operator
+from .auth import (
+    require_authenticated_app_user,
+    require_order_manager_operator,
+    require_pac_admin,
+)
 from .config import get_settings
 from .grpc_db_client import (
     CustomerAlreadyExistsError,
     CustomerValidationError,
     DBGrpcClient,
+    DatabasePreconditionError,
+    DatabaseValidationError,
 )
 from .models import (
     AreaProfileData,
@@ -24,6 +30,11 @@ from .models import (
 from .oms_client import OMSClient
 from .oms_token_manager import OMSTokenManager
 from .schemas import (
+    AdminDbInitOut,
+    AdminDbInitRequest,
+    AdminDbReorgOut,
+    AdminDbReorgRequest,
+    AdminDbStatusOut,
     AreaProfileOut,
     ArticleOut,
     BusinessProfileOut,
@@ -145,12 +156,15 @@ async def healthcheck() -> dict[str, Any]:
 
 @app.get("/api/auth/session")
 async def get_transient_session(
-    auth_ctx: dict[str, Any] = Depends(require_order_manager_operator),
+    auth_ctx: dict[str, Any] = Depends(require_authenticated_app_user),
 ) -> dict[str, Any]:
     return {
         "authorized": True,
         "application": settings.ORDER_MANAGER_RESOURCE_ID,
         "permission_profile": settings.ORDER_MANAGER_ROLE,
+        "admin_role": settings.ADMIN_ROLE,
+        "is_operator": bool(auth_ctx.get("is_operator")),
+        "is_admin": bool(auth_ctx.get("is_admin")),
         "roles": auth_ctx["roles"],
     }
 
@@ -444,3 +458,49 @@ async def cancel_simulation(
     if not cancelled:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Active simulation not found")
     return {"status": "cancelling"}
+
+
+@app.get("/api/admin/db/status", response_model=AdminDbStatusOut)
+async def get_admin_db_status(
+    retention_days: int = Query(default=30, ge=0, le=3650),
+    _auth: dict[str, Any] = Depends(require_pac_admin),
+) -> AdminDbStatusOut:
+    try:
+        payload = await db_client.get_database_status(retention_days=retention_days)
+    except DatabaseValidationError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    return AdminDbStatusOut(**payload)
+
+
+@app.post("/api/admin/db/init", response_model=AdminDbInitOut)
+async def initialize_admin_db(
+    body: AdminDbInitRequest,
+    _auth: dict[str, Any] = Depends(require_pac_admin),
+) -> AdminDbInitOut:
+    if simulation_manager.has_active_simulations():
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Cannot initialize database while an active simulation is running.",
+        )
+    try:
+        payload = await db_client.initialize_database(
+            force_reinit=body.force_reinit,
+            confirmation_keyword=body.confirmation_keyword,
+        )
+    except DatabasePreconditionError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    except DatabaseValidationError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    return AdminDbInitOut(**payload)
+
+
+@app.post("/api/admin/db/reorg", response_model=AdminDbReorgOut)
+async def reorganize_admin_db(
+    body: AdminDbReorgRequest,
+    _auth: dict[str, Any] = Depends(require_pac_admin),
+) -> AdminDbReorgOut:
+    try:
+        payload = await db_client.reorganize_database(retention_days=body.retention_days)
+    except DatabaseValidationError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    return AdminDbReorgOut(**payload)

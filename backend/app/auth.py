@@ -109,7 +109,9 @@ class KeycloakAuthService:
         self._userinfo_cache[token_hash] = (now, userinfo)
         return userinfo
 
-    async def validate_and_authorize(self, token: str) -> dict[str, Any]:
+    async def validate_and_authorize(
+        self, token: str, required_roles: tuple[str, ...] | None = None
+    ) -> dict[str, Any]:
         try:
             unverified_header = jwt.get_unverified_header(token)
         except jwt.InvalidTokenError as exc:
@@ -166,19 +168,24 @@ class KeycloakAuthService:
 
         userinfo = await self._query_userinfo(token)
         roles = extract_order_manager_roles(userinfo, self._settings)
-        required_role = self._settings.ORDER_MANAGER_ROLE
-        prefixed_role = f"{self._settings.ORDER_MANAGER_RESOURCE_ID}:{required_role}"
-
-        if required_role not in roles and prefixed_role not in roles:
+        allowed_roles = required_roles or (self._settings.ORDER_MANAGER_ROLE,)
+        if not any(_has_role(roles, role, self._settings) for role in allowed_roles):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
-                detail=f"Missing required '{required_role}' permission profile for Order Manager",
+                detail=f"Missing required {' or '.join(repr(r) for r in allowed_roles)} permission profile",
             )
 
         return {
             "userinfo": userinfo,
             "roles": sorted(roles),
+            "is_operator": _has_role(roles, self._settings.ORDER_MANAGER_ROLE, self._settings),
+            "is_admin": _has_role(roles, self._settings.ADMIN_ROLE, self._settings),
         }
+
+
+def _has_role(roles: set[str], required_role: str, settings: Settings) -> bool:
+    prefixed_role = f"{settings.ORDER_MANAGER_RESOURCE_ID}:{required_role}"
+    return required_role in roles or prefixed_role in roles
 
 
 _auth_service: KeycloakAuthService | None = None
@@ -191,8 +198,34 @@ def get_auth_service(settings: Settings = Depends(get_settings)) -> KeycloakAuth
     return _auth_service
 
 
+async def require_authenticated_app_user(
+    credentials: HTTPAuthorizationCredentials = Depends(bearer_scheme),
+    auth_service: KeycloakAuthService = Depends(get_auth_service),
+    settings: Settings = Depends(get_settings),
+) -> dict[str, Any]:
+    return await auth_service.validate_and_authorize(
+        credentials.credentials,
+        required_roles=(settings.ORDER_MANAGER_ROLE, settings.ADMIN_ROLE),
+    )
+
+
 async def require_order_manager_operator(
     credentials: HTTPAuthorizationCredentials = Depends(bearer_scheme),
     auth_service: KeycloakAuthService = Depends(get_auth_service),
+    settings: Settings = Depends(get_settings),
 ) -> dict[str, Any]:
-    return await auth_service.validate_and_authorize(credentials.credentials)
+    return await auth_service.validate_and_authorize(
+        credentials.credentials,
+        required_roles=(settings.ORDER_MANAGER_ROLE,),
+    )
+
+
+async def require_pac_admin(
+    credentials: HTTPAuthorizationCredentials = Depends(bearer_scheme),
+    auth_service: KeycloakAuthService = Depends(get_auth_service),
+    settings: Settings = Depends(get_settings),
+) -> dict[str, Any]:
+    return await auth_service.validate_and_authorize(
+        credentials.credentials,
+        required_roles=(settings.ADMIN_ROLE,),
+    )

@@ -7,6 +7,7 @@ const enUS = {
   'nav.orderManager': 'Order Manager',
   'nav.catalog': 'Catalog & Customers',
   'nav.history': 'Run History',
+  'nav.admin': 'Admin',
   'nav.manual': 'Manual',
   'nav.signIn': 'Sign In',
   'nav.signInAgain': 'Sign In Again',
@@ -31,6 +32,7 @@ const enUS = {
   'auth.guestSubtitle': 'UI preferences active · No Keycloak session',
   'auth.signedInAs': 'Signed in operator',
   'auth.operatorRole': 'Role: {role}',
+  'auth.adminRole': 'Admin: {role}',
 
   // User Menu
   'userMenu.buttonLabel': 'Account & display preferences',
@@ -348,6 +350,70 @@ const enUS = {
   'status.completed': 'completed',
   'status.failed': 'failed',
   'status.cancelled': 'cancelled',
+
+  // Admin Console
+  'admin.kicker': 'System Administration · Database Lifecycle',
+  'admin.title': 'Database Initialization & Reorganization',
+  'admin.subtitle':
+    'Restricted to Keycloak role {role}. Provision master article ingest data on virgin databases or reclaim storage from expired operational records.',
+  'admin.refresh': 'Refresh Status',
+  'admin.refreshing': 'Refreshing...',
+  'admin.configureApiNotice':
+    'Configure API_BASE_URL and sign in as {role} via Keycloak to run live database administration.',
+  'admin.inventoryTitle': 'PostgreSQL Table Inventory & Footprint',
+  'admin.inventorySubtitle':
+    'Master tables remain preserved during reorganization; operational tables track customers and simulation history.',
+  'admin.stateVirgin': 'Virgin database',
+  'admin.statePopulated': 'Populated database',
+  'admin.col.table': 'Table',
+  'admin.col.classification': 'Classification',
+  'admin.col.rows': 'Rows',
+  'admin.col.reorgEligible': 'Reorg Eligible',
+  'admin.col.size': 'Disk Size',
+  'admin.kind.master': 'Master Data',
+  'admin.kind.operational': 'Operational Data',
+  'admin.noStats': 'Connect backend API to inspect live PostgreSQL table sizes and row counts.',
+  'admin.init.kicker': 'Master Catalog Provisioning',
+  'admin.init.title': 'DB Initialization',
+  'admin.init.desc':
+    'Loads catalog articles from the provisioned JSON ingest file while keeping customer records empty for Faker generation during simulations.',
+  'admin.init.ingestSource': 'Articles Ingest File',
+  'admin.init.ingestValue': '{file} ({count} SKUs)',
+  'admin.init.customerPolicy': 'Initial Customer Data',
+  'admin.init.customerPolicyVal': 'Empty (synthesized on demand by Faker)',
+  'admin.init.virginReady': 'Database is virgin and ready for safe first-time initialization.',
+  'admin.init.populatedGuard':
+    'Database already holds live records. Easy erasure is blocked; Git-style keyword confirmation is required to wipe and re-initialize.',
+  'admin.init.runVirgin': 'Initialize Virgin Database',
+  'admin.init.requestReinit': 'Re-Initialize Database...',
+  'admin.init.running': 'Initializing...',
+  'admin.init.confirmTitle': 'Confirm Destructive Database Re-Initialization',
+  'admin.init.confirmDesc':
+    'This clears existing articles, customers, customer addresses, and simulation runs before reloading {count} catalog articles from {file}. Type the confirmation keyword below to unlock execution:',
+  'admin.init.keywordLabel': 'Confirmation keyword',
+  'admin.init.keywordPlaceholder': 'Enter {keyword}',
+  'admin.init.confirmExecute': 'Confirm & Re-Initialize',
+  'admin.init.cancelConfirm': 'Cancel',
+  'admin.init.successBanner':
+    'Initialization complete: {articles} articles ingested, {regions} region profiles & {businesses} business profiles synced. Cleared {clearedRuns} runs, {clearedCustomers} customers, {clearedArticles} prior articles.',
+  'admin.reorg.kicker': 'Storage Reclamation',
+  'admin.reorg.title': 'DB Reorganization',
+  'admin.reorg.desc':
+    'Removes non-master records (finished simulation runs, customers, and cascaded addresses) older than today minus the retention window, then runs PostgreSQL VACUUM ANALYZE.',
+  'admin.reorg.retentionLabel': 'Retention Window (Days)',
+  'admin.reorg.retentionDefault': 'Default: 30 days (0–3650)',
+  'admin.reorg.cutoffLabel': 'Cutoff Timestamp',
+  'admin.reorg.cutoffSummary': 'Records strictly older than {date} ({days} days ago)',
+  'admin.reorg.eligibleSummary':
+    'Eligible for removal: {runs} simulation runs · {customers} customers · {addresses} addresses',
+  'admin.reorg.execute': 'Run DB Reorg',
+  'admin.reorg.running': 'Reorganizing...',
+  'admin.reorg.invalidDays': 'Retention days must be a whole number from 0 to 3650.',
+  'admin.reorg.successBanner':
+    'Reorganization complete (cutoff < {cutoff}): purged {runs} simulation runs, {customers} customers, and {addresses} child addresses; disk space reclaimed via VACUUM ANALYZE.',
+  'admin.err.sessionExpired': 'Session expired. Please sign in again with {role}.',
+  'admin.err.forbidden': 'Missing required {role} permission in Keycloak UserInfo.',
+  'admin.err.actionFailed': 'Administration request failed.',
 } as const;
 
 export type TranslationKey = keyof typeof enUS;
@@ -359,6 +425,7 @@ const esES: TranslationDict = {
   'nav.orderManager': 'Gestor de Pedidos',
   'nav.catalog': 'Catálogo y Clientes',
   'nav.history': 'Historial',
+  'nav.admin': 'Admin',
   'nav.manual': 'Manual',
   'nav.signIn': 'Iniciar sesión',
   'nav.signInAgain': 'Volver a iniciar sesión',
@@ -382,6 +449,7 @@ const esES: TranslationDict = {
   'auth.guestSubtitle': 'Preferencias de interfaz activas · Sin sesión Keycloak',
   'auth.signedInAs': 'Operador conectado',
   'auth.operatorRole': 'Rol: {role}',
+  'auth.adminRole': 'Admin: {role}',
 
   'userMenu.buttonLabel': 'Cuenta y preferencias de visualización',
   'userMenu.preferences': 'Preferencias',
@@ -690,6 +758,69 @@ const esES: TranslationDict = {
   'status.completed': 'completado',
   'status.failed': 'fallido',
   'status.cancelled': 'cancelado',
+
+  'admin.kicker': 'Administración del sistema · Ciclo de vida de base de datos',
+  'admin.title': 'Inicialización y Reorganización de Base de Datos',
+  'admin.subtitle':
+    'Restringido al rol Keycloak {role}. Aprovisione artículos maestros desde el archivo de ingesta en bases vírgenes o recupere espacio eliminando registros operativos antiguos.',
+  'admin.refresh': 'Actualizar estado',
+  'admin.refreshing': 'Actualizando...',
+  'admin.configureApiNotice':
+    'Configure API_BASE_URL e inicie sesión con el rol {role} en Keycloak para operar la administración en vivo.',
+  'admin.inventoryTitle': 'Inventario y tamaño de tablas PostgreSQL',
+  'admin.inventorySubtitle':
+    'Las tablas maestras permanecen intactas al reorganizar; las tablas operativas almacenan clientes e historial de simulaciones.',
+  'admin.stateVirgin': 'Base de datos virgen',
+  'admin.statePopulated': 'Base de datos con datos',
+  'admin.col.table': 'Tabla',
+  'admin.col.classification': 'Clasificación',
+  'admin.col.rows': 'Filas',
+  'admin.col.reorgEligible': 'Elegibles reorg',
+  'admin.col.size': 'Tamaño en disco',
+  'admin.kind.master': 'Datos maestros',
+  'admin.kind.operational': 'Datos operativos',
+  'admin.noStats': 'Conecte la API del backend para inspeccionar tamaños y filas de PostgreSQL.',
+  'admin.init.kicker': 'Aprovisionamiento de catálogo maestro',
+  'admin.init.title': 'Inicialización de BD',
+  'admin.init.desc':
+    'Carga artículos desde el archivo JSON aprovisionado manteniendo vacía la tabla de clientes para que Faker genere registros bajo demanda.',
+  'admin.init.ingestSource': 'Archivo de ingesta de artículos',
+  'admin.init.ingestValue': '{file} ({count} SKUs)',
+  'admin.init.customerPolicy': 'Datos iniciales de clientes',
+  'admin.init.customerPolicyVal': 'Vacío (generado bajo demanda por Faker)',
+  'admin.init.virginReady': 'La base de datos está virgen y lista para inicialización inicial segura.',
+  'admin.init.populatedGuard':
+    'La base de datos ya contiene registros. Se bloquea el borrado fácil; se requiere confirmación por palabra clave estilo Git.',
+  'admin.init.runVirgin': 'Inicializar base de datos virgen',
+  'admin.init.requestReinit': 'Reinicializar base de datos...',
+  'admin.init.running': 'Inicializando...',
+  'admin.init.confirmTitle': 'Confirmar reinicialización destructiva de base de datos',
+  'admin.init.confirmDesc':
+    'Esta acción borra artículos, clientes, direcciones y simulaciones existentes antes de recargar {count} artículos desde {file}. Escriba la palabra clave para continuar:',
+  'admin.init.keywordLabel': 'Palabra clave de confirmación',
+  'admin.init.keywordPlaceholder': 'Escriba {keyword}',
+  'admin.init.confirmExecute': 'Confirmar y reinicializar',
+  'admin.init.cancelConfirm': 'Cancelar',
+  'admin.init.successBanner':
+    'Inicialización completada: {articles} artículos cargados, {regions} regiones y {businesses} perfiles comerciales sincronizados. Limpiados: {clearedRuns} ejecuciones, {clearedCustomers} clientes, {clearedArticles} artículos previos.',
+  'admin.reorg.kicker': 'Recuperación de espacio',
+  'admin.reorg.title': 'Reorganización de BD',
+  'admin.reorg.desc':
+    'Elimina registros no maestros (simulaciones finalizadas, clientes y direcciones en cascada) anteriores a hoy menos los días indicados y ejecuta VACUUM ANALYZE.',
+  'admin.reorg.retentionLabel': 'Ventana de retención (días)',
+  'admin.reorg.retentionDefault': 'Predeterminado: 30 días (0–3650)',
+  'admin.reorg.cutoffLabel': 'Fecha límite de corte',
+  'admin.reorg.cutoffSummary': 'Registros anteriores a {date} (hace {days} días)',
+  'admin.reorg.eligibleSummary':
+    'Elegibles para borrado: {runs} simulaciones · {customers} clientes · {addresses} direcciones',
+  'admin.reorg.execute': 'Ejecutar Reorg de BD',
+  'admin.reorg.running': 'Reorganizando...',
+  'admin.reorg.invalidDays': 'Los días de retención deben ser un entero entre 0 y 3650.',
+  'admin.reorg.successBanner':
+    'Reorganización completada (corte < {cutoff}): eliminadas {runs} simulaciones, {customers} clientes y {addresses} direcciones; espacio recuperado con VACUUM ANALYZE.',
+  'admin.err.sessionExpired': 'La sesión ha caducado. Inicie sesión de nuevo con {role}.',
+  'admin.err.forbidden': 'Falta el permiso requerido {role} en Keycloak UserInfo.',
+  'admin.err.actionFailed': 'Error en la operación administrativa.',
 };
 
 const deAT: TranslationDict = {
@@ -698,6 +829,7 @@ const deAT: TranslationDict = {
   'nav.orderManager': 'Auftragsmanager',
   'nav.catalog': 'Katalog & Kunden',
   'nav.history': 'Verlauf',
+  'nav.admin': 'Admin',
   'nav.manual': 'Handbuch',
   'nav.signIn': 'Anmelden',
   'nav.signInAgain': 'Erneut anmelden',
@@ -721,6 +853,7 @@ const deAT: TranslationDict = {
   'auth.guestSubtitle': 'Oberflächen-Einstellungen aktiv · Keine Keycloak-Sitzung',
   'auth.signedInAs': 'Angemeldeter Operator',
   'auth.operatorRole': 'Rolle: {role}',
+  'auth.adminRole': 'Admin: {role}',
 
   'userMenu.buttonLabel': 'Konto & Anzeigeeinstellungen',
   'userMenu.preferences': 'Einstellungen',
@@ -1029,6 +1162,69 @@ const deAT: TranslationDict = {
   'status.completed': 'abgeschlossen',
   'status.failed': 'fehlgeschlagen',
   'status.cancelled': 'abgebrochen',
+
+  'admin.kicker': 'Systemadministration · Datenbank-Lebenszyklus',
+  'admin.title': 'Datenbank-Initialisierung & Reorganisation',
+  'admin.subtitle':
+    'Nur für Keycloak-Rolle {role} sichtbar. Artikel-Stammdaten per JSON-Ingest auf leeren Datenbanken initialisieren oder Speicherplatz durch Reorganisation zurückgewinnen.',
+  'admin.refresh': 'Status aktualisieren',
+  'admin.refreshing': 'Wird aktualisiert...',
+  'admin.configureApiNotice':
+    'Konfigurieren Sie API_BASE_URL und melden Sie sich mit Rolle {role} über Keycloak an, um Datenbank-Operationen auszuführen.',
+  'admin.inventoryTitle': 'PostgreSQL-Tabellenbestand & Speicherbedarf',
+  'admin.inventorySubtitle':
+    'Stammdatentabellen bleiben bei der Reorganisation erhalten; operative Tabellen erfassen Kunden und Simulationsläufe.',
+  'admin.stateVirgin': 'Leere Datenbank (Virgin)',
+  'admin.statePopulated': 'Befüllte Datenbank',
+  'admin.col.table': 'Tabelle',
+  'admin.col.classification': 'Klassifikation',
+  'admin.col.rows': 'Zeilen',
+  'admin.col.reorgEligible': 'Reorg-fähig',
+  'admin.col.size': 'Speichergröße',
+  'admin.kind.master': 'Stammdaten',
+  'admin.kind.operational': 'Bewegungsdaten',
+  'admin.noStats': 'Backend-API verbinden, um PostgreSQL-Tabellengrößen und Zeilenstände anzuzeigen.',
+  'admin.init.kicker': 'Artikelstamm-Provisionierung',
+  'admin.init.title': 'DB-Initialisierung',
+  'admin.init.desc':
+    'Lädt Artikelstammdaten aus der bereitgestellten JSON-Ingest-Datei. Kundendaten bleiben leer, da Faker während der Simulation neue Datensätze erzeugt.',
+  'admin.init.ingestSource': 'Artikel-Ingest-Datei',
+  'admin.init.ingestValue': '{file} ({count} SKUs)',
+  'admin.init.customerPolicy': 'Initiale Kundendaten',
+  'admin.init.customerPolicyVal': 'Leer (Erzeugung bei Bedarf durch Faker)',
+  'admin.init.virginReady': 'Die Datenbank ist leer (Virgin) und bereit für die sichere Erstinitialisierung.',
+  'admin.init.populatedGuard':
+    'Die Datenbank enthält bereits Daten. Schnelles Löschen ist gesperrt; für die Neuinitialisierung ist eine Git-artige Schlüsselwort-Bestätigung erforderlich.',
+  'admin.init.runVirgin': 'Leere Datenbank initialisieren',
+  'admin.init.requestReinit': 'Datenbank neu initialisieren...',
+  'admin.init.running': 'Initialisiere...',
+  'admin.init.confirmTitle': 'Destruktive Datenbank-Neuinitialisierung bestätigen',
+  'admin.init.confirmDesc':
+    'Hierdurch werden vorhandene Artikel, Kunden, Adressen und Simulationsläufe gelöscht, bevor {count} Artikel aus {file} neu geladen werden. Bestätigungswort eingeben:',
+  'admin.init.keywordLabel': 'Bestätigungs-Schlüsselwort',
+  'admin.init.keywordPlaceholder': '{keyword} eingeben',
+  'admin.init.confirmExecute': 'Bestätigen & neu initialisieren',
+  'admin.init.cancelConfirm': 'Abbrechen',
+  'admin.init.successBanner':
+    'Initialisierung abgeschlossen: {articles} Artikel geladen, {regions} Regionsprofile & {businesses} Geschäftsprofile synchronisiert. Gelöscht: {clearedRuns} Läufe, {clearedCustomers} Kunden, {clearedArticles} alte Artikel.',
+  'admin.reorg.kicker': 'Speicherbereinigung',
+  'admin.reorg.title': 'DB-Reorganisation',
+  'admin.reorg.desc':
+    'Entfernt Bewegungsdaten (abgeschlossene Simulationsläufe, Kunden inkl. abhängiger Adressen) älter als „Heute − N Tage“ und gibt Speicherplatz per VACUUM ANALYZE frei.',
+  'admin.reorg.retentionLabel': 'Aufbewahrungsfrist (Tage)',
+  'admin.reorg.retentionDefault': 'Standard: 30 Tage (0–3650)',
+  'admin.reorg.cutoffLabel': 'Stichtag (Cutoff)',
+  'admin.reorg.cutoffSummary': 'Datensätze älter als {date} (vor {days} Tagen)',
+  'admin.reorg.eligibleSummary':
+    'Zur Bereinigung vorgemerkt: {runs} Läufe · {customers} Kunden · {addresses} Adressen',
+  'admin.reorg.execute': 'DB-Reorg starten',
+  'admin.reorg.running': 'Bereinige...',
+  'admin.reorg.invalidDays': 'Die Aufbewahrungsfrist muss eine ganze Zahl zwischen 0 und 3650 sein.',
+  'admin.reorg.successBanner':
+    'Reorganisation abgeschlossen (Stichtag < {cutoff}): {runs} Läufe, {customers} Kunden und {addresses} Adressen bereinigt; Speicher per VACUUM ANALYZE freigegeben.',
+  'admin.err.sessionExpired': 'Sitzung abgelaufen. Bitte erneut mit {role} anmelden.',
+  'admin.err.forbidden': 'Erforderliche Rolle {role} fehlt in Keycloak UserInfo.',
+  'admin.err.actionFailed': 'Administrationsanfrage fehlgeschlagen.',
 };
 
 const jaJP: TranslationDict = {
@@ -1037,6 +1233,7 @@ const jaJP: TranslationDict = {
   'nav.orderManager': '注文マネージャー',
   'nav.catalog': 'カタログ・顧客',
   'nav.history': '実行履歴',
+  'nav.admin': '管理',
   'nav.manual': 'マニュアル',
   'nav.signIn': 'サインイン',
   'nav.signInAgain': '再サインイン',
@@ -1060,6 +1257,7 @@ const jaJP: TranslationDict = {
   'auth.guestSubtitle': 'UI設定が有効 · Keycloak セッションなし',
   'auth.signedInAs': 'サインイン中のオペレーター',
   'auth.operatorRole': 'ロール: {role}',
+  'auth.adminRole': '管理者: {role}',
 
   'userMenu.buttonLabel': 'アカウントと表示設定',
   'userMenu.preferences': '表示設定',
@@ -1361,6 +1559,69 @@ const jaJP: TranslationDict = {
   'status.completed': '完了',
   'status.failed': '失敗',
   'status.cancelled': 'キャンセル',
+
+  'admin.kicker': 'システム管理 · データベースライフサイクル',
+  'admin.title': 'データベース初期化・再編成',
+  'admin.subtitle':
+    'Keycloak ロール {role} 専用機能。未使用DBへの商品マスター投入、または期限切れ運用データの削除によるディスク容量回収を行います。',
+  'admin.refresh': '状態を更新',
+  'admin.refreshing': '更新中...',
+  'admin.configureApiNotice':
+    'ライブ管理操作を実行するには API_BASE_URL を設定し、Keycloak で {role} ロールとしてサインインしてください。',
+  'admin.inventoryTitle': 'PostgreSQL テーブル一覧とディスク使用量',
+  'admin.inventorySubtitle':
+    'マスターテーブルは再編成時も保持され、運用テーブル（顧客およびシミュレーション履歴）のみが整理対象となります。',
+  'admin.stateVirgin': '未使用 DB（Virgin）',
+  'admin.statePopulated': 'データ格納済み DB',
+  'admin.col.table': 'テーブル',
+  'admin.col.classification': '区分',
+  'admin.col.rows': '行数',
+  'admin.col.reorgEligible': '整理対象',
+  'admin.col.size': 'サイズ',
+  'admin.kind.master': 'マスター',
+  'admin.kind.operational': '運用データ',
+  'admin.noStats': 'バックエンド API に接続すると PostgreSQL のテーブル統計が表示されます。',
+  'admin.init.kicker': '商品マスター投入',
+  'admin.init.title': 'DB 初期化',
+  'admin.init.desc':
+    '事前設定された JSON インジェストファイルから商品マスターを作成します。顧客データは初期状態では空のままとし、シミュレーション時に Faker が自動生成します。',
+  'admin.init.ingestSource': '商品インジェストファイル',
+  'admin.init.ingestValue': '{file} ({count} SKUs)',
+  'admin.init.customerPolicy': '初期顧客データ',
+  'admin.init.customerPolicyVal': '空（Faker によりオンデマンド生成）',
+  'admin.init.virginReady': 'データベースは未使用状態のため、安全に初回初期化を実行できます。',
+  'admin.init.populatedGuard':
+    '既存データが存在するため簡易削除は禁止されています。初期化を続行するには Git 形式のキーワード確認が必要です。',
+  'admin.init.runVirgin': '未使用 DB を初期化',
+  'admin.init.requestReinit': 'DB を再初期化...',
+  'admin.init.running': '初期化中...',
+  'admin.init.confirmTitle': 'データベース破壊的再初期化の確認',
+  'admin.init.confirmDesc':
+    '{file} から {count} 件の商品マスターを再読み込みする前に、既存の商品・顧客・住所・実行履歴を削除します。実行を解除するには確認キーワードを入力してください:',
+  'admin.init.keywordLabel': '確認キーワード',
+  'admin.init.keywordPlaceholder': '{keyword} を入力',
+  'admin.init.confirmExecute': '確認して再初期化',
+  'admin.init.cancelConfirm': 'キャンセル',
+  'admin.init.successBanner':
+    '初期化完了: 商品 {articles} 件投入、地域 {regions} 件・ビジネス {businesses} 件同期（削除: 履歴 {clearedRuns} 件、顧客 {clearedCustomers} 件、旧商品 {clearedArticles} 件）。',
+  'admin.reorg.kicker': '容量回収',
+  'admin.reorg.title': 'DB 再編成 (Reorg)',
+  'admin.reorg.desc':
+    '「本日 − 指定日数」より古い非マスターデータ（完了済み実行履歴、顧客および子住所レコード）を削除し、VACUUM ANALYZE で容量を回収します。',
+  'admin.reorg.retentionLabel': '保持日数（日）',
+  'admin.reorg.retentionDefault': '既定値: 30 日（0〜3650）',
+  'admin.reorg.cutoffLabel': '削除基準日時',
+  'admin.reorg.cutoffSummary': '{date} より古いレコード（{days} 日前以前）',
+  'admin.reorg.eligibleSummary':
+    '削除対象: 履歴 {runs} 件 · 顧客 {customers} 件 · 住所 {addresses} 件',
+  'admin.reorg.execute': 'DB 再編成を実行',
+  'admin.reorg.running': '再編成中...',
+  'admin.reorg.invalidDays': '保持日数は 0〜3650 の整数で指定してください。',
+  'admin.reorg.successBanner':
+    '再編成完了（基準 < {cutoff}）: 履歴 {runs} 件・顧客 {customers} 件・子住所 {addresses} 件を削除し、VACUUM ANALYZE を実行しました。',
+  'admin.err.sessionExpired': 'セッションの有効期限が切れました。{role} で再サインインしてください。',
+  'admin.err.forbidden': 'Keycloak UserInfo に必要な {role} 権限がありません。',
+  'admin.err.actionFailed': '管理操作に失敗しました。',
 };
 
 const heIL: TranslationDict = {
@@ -1369,6 +1630,7 @@ const heIL: TranslationDict = {
   'nav.orderManager': 'מנהל הזמנות',
   'nav.catalog': 'קטלוג ולקוחות',
   'nav.history': 'היסטוריית הרצות',
+  'nav.admin': 'ניהול',
   'nav.manual': 'מדריך',
   'nav.signIn': 'התחברות',
   'nav.signInAgain': 'התחברות מחדש',
@@ -1392,6 +1654,7 @@ const heIL: TranslationDict = {
   'auth.guestSubtitle': 'העדפות ממשק פעילות · ללא חיבור Keycloak',
   'auth.signedInAs': 'מפעיל מחובר',
   'auth.operatorRole': 'תפקיד: {role}',
+  'auth.adminRole': 'מנהל: {role}',
 
   'userMenu.buttonLabel': 'תפריט משתמש והעדפות תצוגה',
   'userMenu.preferences': 'העדפות',
@@ -1693,6 +1956,69 @@ const heIL: TranslationDict = {
   'status.completed': 'הושלם',
   'status.failed': 'נכשל',
   'status.cancelled': 'בוטל',
+
+  'admin.kicker': 'ניהול מערכת · מחזור חיי בסיס הנתונים',
+  'admin.title': 'אתחול וארגון מחדש של בסיס הנתונים',
+  'admin.subtitle':
+    'גישה מוגבלת לתפקיד Keycloak {role}. טעינת נתוני אב של פריטים בקובץ JSON לבסיסי נתונים ריקים או פינוי נפח אחסון מרשומות תפעוליות ישנות.',
+  'admin.refresh': 'רענון מצב',
+  'admin.refreshing': 'מרענן...',
+  'admin.configureApiNotice':
+    'הגדר API_BASE_URL והתחבר עם התפקיד {role} דרך Keycloak כדי לבצע פעולות ניהול חיות.',
+  'admin.inventoryTitle': 'מצאי טבלאות PostgreSQL ונפח אחסון',
+  'admin.inventorySubtitle':
+    'טבלאות אב נשמרות בעת ארגון מחדש; טבלאות תפעוליות מכילות לקוחות והיסטוריית סימולציות.',
+  'admin.stateVirgin': 'בסיס נתונים ריק (Virgin)',
+  'admin.statePopulated': 'בסיס נתונים מאוכלס',
+  'admin.col.table': 'טבלה',
+  'admin.col.classification': 'סיווג',
+  'admin.col.rows': 'שורות',
+  'admin.col.reorgEligible': 'מועמד לניקוי',
+  'admin.col.size': 'נפח דיסק',
+  'admin.kind.master': 'נתוני אב',
+  'admin.kind.operational': 'נתונים תפעוליים',
+  'admin.noStats': 'חבר את ממשק ה-API כדי לצפות בגודל הטבלאות ובמספר הרשומות ב-PostgreSQL.',
+  'admin.init.kicker': 'טעינת קטלוג אב',
+  'admin.init.title': 'אתחול DB',
+  'admin.init.desc':
+    'יוצר את רשומות האב של הפריטים מקובץ הקליטה (JSON) ומשאיר את טבלאות הלקוחות ריקות ליצירה דינמית על ידי Faker.',
+  'admin.init.ingestSource': 'קובץ קליטת פריטים',
+  'admin.init.ingestValue': '{file} ({count} מק״טים)',
+  'admin.init.customerPolicy': 'נתוני לקוחות התחלתיים',
+  'admin.init.customerPolicyVal': 'ריק (נוצר לפי דרישה על ידי Faker)',
+  'admin.init.virginReady': 'בסיס הנתונים ריק ומוכן לאתחול ראשוני בטוח.',
+  'admin.init.populatedGuard':
+    'בסיס הנתונים כבר מכיל נתונים. מחיקה מהירה חסומה; נדרש אישור מפורש באמצעות מילת מפתח בסגנון Git.',
+  'admin.init.runVirgin': 'אתחול בסיס נתונים ריק',
+  'admin.init.requestReinit': 'אתחול מחדש של ה-DB...',
+  'admin.init.running': 'מאתחל...',
+  'admin.init.confirmTitle': 'אישור אתחול מחדש והרסני של בסיס הנתונים',
+  'admin.init.confirmDesc':
+    'פעולה זו מנקה פריטים, לקוחות, כתובות והרצות סימולציה קיימות לפני טעינה מחדש של {count} פריטים מתוך {file}. הקלד את מילת האישור:',
+  'admin.init.keywordLabel': 'מילת אישור',
+  'admin.init.keywordPlaceholder': 'הקלד {keyword}',
+  'admin.init.confirmExecute': 'אישור ואתחול מחדש',
+  'admin.init.cancelConfirm': 'ביטול',
+  'admin.init.successBanner':
+    'האתחול הושלם: {articles} פריטים נטענו, {regions} פרופילי אזור ו-{businesses} פרופילים עסקיים סונכרנו. נוקו: {clearedRuns} הרצות, {clearedCustomers} לקוחות, {clearedArticles} פריטים קודמים.',
+  'admin.reorg.kicker': 'פינוי נפח דיסק',
+  'admin.reorg.title': 'ארגון מחדש (Reorg)',
+  'admin.reorg.desc':
+    'מוחק רשומות שאינן נתוני אב (הרצות שהסתיימו, לקוחות וכתובות מקושרות) שנוצרו לפני היום פחות מספר הימים המוגדר, ומריץ VACUUM ANALYZE.',
+  'admin.reorg.retentionLabel': 'חלון שמירה (בימים)',
+  'admin.reorg.retentionDefault': 'ברירת מחדל: 30 ימים (0–3650)',
+  'admin.reorg.cutoffLabel': 'מועד חתך',
+  'admin.reorg.cutoffSummary': 'רשומות ישנות מ-{date} (לפני {days} ימים)',
+  'admin.reorg.eligibleSummary':
+    'מועמד למחיקה: {runs} הרצות · {customers} לקוחות · {addresses} כתובות',
+  'admin.reorg.execute': 'הרץ ארגון מחדש',
+  'admin.reorg.running': 'מנקה נתונים...',
+  'admin.reorg.invalidDays': 'מספר ימי השמירה חייב להיות מספר שלם בין 0 ל-3650.',
+  'admin.reorg.successBanner':
+    'הארגון מחדש הושלם (חתך < {cutoff}): נמחקו {runs} הרצות, {customers} לקוחות ו-{addresses} כתובות משנה; שטח הדיסק פונה באמצעות VACUUM ANALYZE.',
+  'admin.err.sessionExpired': 'פג תוקף הסשן. התחבר מחדש עם הרשאת {role}.',
+  'admin.err.forbidden': 'חסרה הרשאת {role} נדרשת בפרופיל Keycloak UserInfo.',
+  'admin.err.actionFailed': 'בקשת הניהול נכשלה.',
 };
 
 export const TRANSLATIONS: Record<LocaleCode, TranslationDict> = {

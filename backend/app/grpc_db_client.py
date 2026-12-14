@@ -33,6 +33,14 @@ class CustomerValidationError(ValueError):
     """Raised when customer payload violates schema/domain rules (HTTP 400)."""
 
 
+class DatabasePreconditionError(ValueError):
+    """Raised when DB admin operation violates state precondition or keyword confirmation (HTTP 409)."""
+
+
+class DatabaseValidationError(ValueError):
+    """Raised when DB admin parameters fail validation (HTTP 400)."""
+
+
 _CUSTOMER_TYPE_TO_PROTO = {
     "PRIVATE": phedron_db_pb2.PRIVATE,
     "BUSINESS": phedron_db_pb2.BUSINESS,
@@ -624,3 +632,90 @@ class DBGrpcClient:
             timeout=self._settings.DB_GRPC_TIMEOUT_SECONDS,
         )
         return [_run_from_proto(item) for item in resp.runs]
+
+    @staticmethod
+    def _table_stats_from_proto(items: Any) -> list[dict[str, Any]]:
+        return [
+            {
+                "table_name": item.table_name,
+                "table_kind": item.table_kind if item.table_kind in ("master", "operational") else "operational",
+                "row_count": int(item.row_count),
+                "reorg_eligible_count": int(item.reorg_eligible_count),
+                "size_bytes": int(item.size_bytes),
+            }
+            for item in items
+        ]
+
+    async def get_database_status(self, *, retention_days: int = 30) -> dict[str, Any]:
+        stub = self._ensure_stub()
+        try:
+            resp = await stub.GetDatabaseStatus(
+                phedron_db_pb2.GetDatabaseStatusRequest(retention_days=retention_days),
+                timeout=self._settings.DB_GRPC_TIMEOUT_SECONDS,
+            )
+            return {
+                "is_virgin": bool(resp.is_virgin),
+                "confirmation_keyword": resp.confirmation_keyword,
+                "articles_ingest_source": resp.articles_ingest_source,
+                "articles_ingest_count": int(resp.articles_ingest_count),
+                "retention_days": int(resp.retention_days),
+                "cutoff_at": datetime.fromisoformat(resp.cutoff_at),
+                "tables": self._table_stats_from_proto(resp.tables),
+            }
+        except grpc.aio.AioRpcError as exc:
+            if exc.code() == grpc.StatusCode.INVALID_ARGUMENT:
+                raise DatabaseValidationError(exc.details() or "Invalid retention_days parameter") from exc
+            raise
+
+    async def initialize_database(
+        self, *, force_reinit: bool = False, confirmation_keyword: str = ""
+    ) -> dict[str, Any]:
+        stub = self._ensure_stub()
+        try:
+            resp = await stub.InitializeDatabase(
+                phedron_db_pb2.InitializeDatabaseRequest(
+                    force_reinit=force_reinit,
+                    confirmation_keyword=confirmation_keyword,
+                ),
+                timeout=max(self._settings.DB_GRPC_TIMEOUT_SECONDS, 30.0),
+            )
+            return {
+                "was_virgin": bool(resp.was_virgin),
+                "articles_loaded": int(resp.articles_loaded),
+                "area_profiles_synced": int(resp.area_profiles_synced),
+                "business_profiles_synced": int(resp.business_profiles_synced),
+                "cleared_articles": int(resp.cleared_articles),
+                "cleared_customers": int(resp.cleared_customers),
+                "cleared_customer_addresses": int(resp.cleared_customer_addresses),
+                "cleared_simulation_runs": int(resp.cleared_simulation_runs),
+                "tables": self._table_stats_from_proto(resp.tables),
+            }
+        except grpc.aio.AioRpcError as exc:
+            if exc.code() == grpc.StatusCode.FAILED_PRECONDITION:
+                raise DatabasePreconditionError(
+                    exc.details() or "Database confirmation keyword required before re-initialization"
+                ) from exc
+            if exc.code() == grpc.StatusCode.INVALID_ARGUMENT:
+                raise DatabaseValidationError(exc.details() or "Invalid database init request") from exc
+            raise
+
+    async def reorganize_database(self, *, retention_days: int = 30) -> dict[str, Any]:
+        stub = self._ensure_stub()
+        try:
+            resp = await stub.ReorganizeDatabase(
+                phedron_db_pb2.ReorganizeDatabaseRequest(retention_days=retention_days),
+                timeout=max(self._settings.DB_GRPC_TIMEOUT_SECONDS, 60.0),
+            )
+            return {
+                "retention_days": int(resp.retention_days),
+                "cutoff_at": datetime.fromisoformat(resp.cutoff_at),
+                "deleted_simulation_runs": int(resp.deleted_simulation_runs),
+                "deleted_customers": int(resp.deleted_customers),
+                "deleted_customer_addresses": int(resp.deleted_customer_addresses),
+                "vacuumed": bool(resp.vacuumed),
+                "tables": self._table_stats_from_proto(resp.tables),
+            }
+        except grpc.aio.AioRpcError as exc:
+            if exc.code() == grpc.StatusCode.INVALID_ARGUMENT:
+                raise DatabaseValidationError(exc.details() or "Invalid retention_days parameter") from exc
+            raise

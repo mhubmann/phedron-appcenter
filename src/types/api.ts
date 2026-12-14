@@ -189,6 +189,56 @@ export interface AuthUser {
 
 export interface TransientPermissions {
   orderManagerOperator: boolean;
+  pacAdmin: boolean;
   roles: string[];
   groups: string[];
+}
+
+export interface AdminTableStats {
+  table_name: string;
+  table_kind: 'master' | 'operational';
+  row_count: number;
+  reorg_eligible_count: number;
+  size_bytes: number;
+}
+
+export interface AdminDbStatus {
+  is_virgin: boolean;
+  confirmation_keyword: string;
+  articles_ingest_source: string;
+  articles_ingest_count: number;
+  retention_days: number;
+  cutoff_at: string;
+  tables: AdminTableStats[];
+}
+
+export interface AdminDbInitRequest {
+  force_reinit: boolean;
+  confirmation_keyword: string;
+}
+
+export interface AdminDbInitResult {
+  was_virgin: boolean;
+  articles_loaded: number;
+  area_profiles_synced: number;
+  business_profiles_synced: number;
+  cleared_articles: number;
+  cleared_customers: number;
+  cleared_customer_addresses: number;
+  cleared_simulation_runs: number;
+  tables: AdminTableStats[];
+}
+
+export interface AdminDbReorgRequest {
+  retention_days: number;
+}
+
+export interface AdminDbReorgResult {
+  retention_days: number;
+  cutoff_at: string;
+  deleted_simulation_runs: number;
+  deleted_customers: number;
+  deleted_customer_addresses: number;
+  vacuumed: boolean;
+  tables: AdminTableStats[];
 }
