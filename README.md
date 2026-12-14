@@ -8,7 +8,7 @@ services are described in `docker-compose.yml`.
 
 Prerequisites: Docker Compose or Podman with `podman compose`, OpenSSL, and a
 Keycloak realm/client with the PWA and API configuration described in
-`MANUAL.md`.
+`admin-manual.md`.
 
 1. Create the local environment file:
 
@@ -17,7 +17,7 @@ Keycloak realm/client with the PWA and API configuration described in
    ```
 
 2. Edit `.env` for your PostgreSQL password, Keycloak realm and client, OMS
-   credentials, and CloudEvents account details. `POSTGRES_DSN` must use the
+   credentials, and optional `OMS_CUSTOM_HEADERS`. `POSTGRES_DSN` must use the
    same database credentials and the Compose service name `postgres`.
 3. Generate a local certificate:
 
@@ -58,7 +58,7 @@ use `docker compose down -v` (this deletes persisted database data).
 - `db-grpc/`: async gRPC and `asyncpg` PostgreSQL gateway
 - `frontend/`: React PWA and Nginx runtime environment injection
 - `db/init.sql`: PostgreSQL schema and initial seed data
-- `MANUAL.md`: complete operations, TLS, authentication, OMS, and profile guide
+- `admin-manual.md`: administrator setup, secrets, TLS, auth, OMS, and profile guide (`en-US`)
+- `user_manual.md`: end-user application guide (`en-US`), mirrored across all language packs under `frontend/src/content/user_manual.*.md` and accessible inside the PWA
 
-See `MANUAL.md` for configuration and runtime details. The manual is mirrored
-in `frontend/src/content/manual.md` and is included in the PWA.
+See `admin-manual.md` for configuration, secrets, and deployment details, and `user_manual.md` for end-user usage instructions.
