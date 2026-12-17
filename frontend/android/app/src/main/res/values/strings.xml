@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Phedron Order Hub</string>
+    <string name="title_activity_main">Phedron Order Hub</string>
+    <string name="package_name">com.phedron.orderhub</string>
+    <string name="custom_url_scheme">com.phedron.orderhub</string>
+</resources>

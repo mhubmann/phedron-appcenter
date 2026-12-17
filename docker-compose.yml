@@ -158,6 +158,8 @@ services:
       ORDER_MANAGER_ROLE: ${ORDER_MANAGER_ROLE:-operator}
       ADMIN_ROLE: ${ADMIN_ROLE:-pac-admin}
       SESSION_IDLE_TIMEOUT_SECONDS: ${SESSION_IDLE_TIMEOUT_SECONDS:-900}
+      NATIVE_REDIRECT_URI: ${NATIVE_REDIRECT_URI:-com.phedron.orderhub://oauth2redirect}
+      KEYCLOAK_OFFLINE_ACCESS: ${KEYCLOAK_OFFLINE_ACCESS:-true}
       API_BASE_URL: ${API_BASE_URL:-https://localhost:8443}
     ports:
       - "${FRONTEND_PORT:-8080}:8080"

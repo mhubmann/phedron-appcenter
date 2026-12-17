@@ -414,6 +414,39 @@ const enUS = {
   'admin.err.sessionExpired': 'Session expired. Please sign in again with {role}.',
   'admin.err.forbidden': 'Missing required {role} permission in Keycloak UserInfo.',
   'admin.err.actionFailed': 'Administration request failed.',
+
+  // Native Play Store Wrapper & Biometric Unlock
+  'bio.lockTitle': 'Biometric Unlock',
+  'bio.lockDesc':
+    'Resume your restricted session using device biometrics backed by your Keycloak offline token.',
+  'bio.welcomeBack': 'App locked · Enrolled account: {user}',
+  'bio.unlockButton': 'Unlock with Biometrics',
+  'bio.unlocking': 'Verifying biometrics...',
+  'bio.signInSso': 'Sign in with SSO',
+  'bio.switchAccount': 'Clear biometric vault',
+  'bio.promptEnrollTitle': 'Enable Biometric Unlock',
+  'bio.promptEnrollSubtitle':
+    'Confirm biometrics to seal your Keycloak offline token inside Android hardware Keystore.',
+  'bio.promptUnlockTitle': 'Unlock Phedron Order Hub',
+  'bio.promptUnlockSubtitle':
+    'Verify biometrics to decrypt your Keycloak offline session token.',
+  'bio.promptCancel': 'Cancel',
+  'bio.menuLabel': 'Biometric Unlock',
+  'bio.menuEnabled': 'Active (Keystore)',
+  'bio.menuDisabled': 'Disabled',
+  'bio.menuEnableAction': 'Enable',
+  'bio.menuDisableAction': 'Disable',
+  'bio.menuLockNow': 'Lock App',
+  'bio.bannerTitle': 'Enable Biometric Unlock on This Device',
+  'bio.bannerDesc':
+    'Seal your Keycloak offline token in hardware Keystore to unlock quickly across idle periods without re-entering SSO credentials.',
+  'bio.bannerDismiss': 'Not now',
+  'bio.offlineExpired':
+    'Your Keycloak offline idle session expired or was revoked. Please sign in again with SSO.',
+  'bio.errUnavailable': 'Biometric hardware or offline refresh token is unavailable.',
+  'bio.errFailed': 'Biometric verification was cancelled or failed.',
+  'bio.restrictedAccessNotice':
+    'Restricted Play Store Release · Authorized organization accounts only',
 } as const;
 
 export type TranslationKey = keyof typeof enUS;
@@ -821,6 +854,38 @@ const esES: TranslationDict = {
   'admin.err.sessionExpired': 'La sesión ha caducado. Inicie sesión de nuevo con {role}.',
   'admin.err.forbidden': 'Falta el permiso requerido {role} en Keycloak UserInfo.',
   'admin.err.actionFailed': 'Error en la operación administrativa.',
+
+  'bio.lockTitle': 'Desbloqueo biométrico',
+  'bio.lockDesc':
+    'Reanude su sesión restringida mediante biometría del dispositivo respaldada por su token sin conexión de Keycloak.',
+  'bio.welcomeBack': 'Aplicación bloqueada · Cuenta registrada: {user}',
+  'bio.unlockButton': 'Desbloquear con biometría',
+  'bio.unlocking': 'Verificando biometría...',
+  'bio.signInSso': 'Iniciar sesión con SSO',
+  'bio.switchAccount': 'Borrar registro biométrico',
+  'bio.promptEnrollTitle': 'Activar desbloqueo biométrico',
+  'bio.promptEnrollSubtitle':
+    'Confirme la biometría para sellar su token sin conexión en el almacén seguro de hardware.',
+  'bio.promptUnlockTitle': 'Desbloquear Phedron Order Hub',
+  'bio.promptUnlockSubtitle':
+    'Verifique la biometría para descifrar su token de sesión sin conexión.',
+  'bio.promptCancel': 'Cancelar',
+  'bio.menuLabel': 'Desbloqueo biométrico',
+  'bio.menuEnabled': 'Activo (Keystore)',
+  'bio.menuDisabled': 'Desactivado',
+  'bio.menuEnableAction': 'Activar',
+  'bio.menuDisableAction': 'Desactivar',
+  'bio.menuLockNow': 'Bloquear app',
+  'bio.bannerTitle': 'Activar inicio biométrico en este dispositivo',
+  'bio.bannerDesc':
+    'Guarde su token sin conexión de Keycloak en el almacén seguro de hardware para desbloquear tras periodos de inactividad.',
+  'bio.bannerDismiss': 'Ahora no',
+  'bio.offlineExpired':
+    'Su sesión inactiva sin conexión de Keycloak caducó o fue revocada. Inicie sesión de nuevo con SSO.',
+  'bio.errUnavailable': 'El hardware biométrico o el token de actualización no están disponibles.',
+  'bio.errFailed': 'La verificación biométrica se canceló o falló.',
+  'bio.restrictedAccessNotice':
+    'Versión restringida de Play Store · Solo cuentas autorizadas',
 };
 
 const deAT: TranslationDict = {
@@ -1225,6 +1290,38 @@ const deAT: TranslationDict = {
   'admin.err.sessionExpired': 'Sitzung abgelaufen. Bitte erneut mit {role} anmelden.',
   'admin.err.forbidden': 'Erforderliche Rolle {role} fehlt in Keycloak UserInfo.',
   'admin.err.actionFailed': 'Administrationsanfrage fehlgeschlagen.',
+
+  'bio.lockTitle': 'Biometrische Entsperrung',
+  'bio.lockDesc':
+    'Setzen Sie Ihre geschützte Sitzung per Geräte-Biometrie über Ihr Keycloak-Offline-Token fort.',
+  'bio.welcomeBack': 'App gesperrt · Registriertes Konto: {user}',
+  'bio.unlockButton': 'Mit Biometrie entsperren',
+  'bio.unlocking': 'Biometrie wird geprüft...',
+  'bio.signInSso': 'Mit SSO anmelden',
+  'bio.switchAccount': 'Biometrie-Tresor löschen',
+  'bio.promptEnrollTitle': 'Biometrische Entsperrung aktivieren',
+  'bio.promptEnrollSubtitle':
+    'Bestätigen Sie per Biometrie, um Ihr Keycloak-Offline-Token im Hardware-Keystore zu versiegeln.',
+  'bio.promptUnlockTitle': 'Phedron Order Hub entsperren',
+  'bio.promptUnlockSubtitle':
+    'Biometrie bestätigen, um Ihr Keycloak-Offline-Token zu entschlüsseln.',
+  'bio.promptCancel': 'Abbrechen',
+  'bio.menuLabel': 'Biometrische Entsperrung',
+  'bio.menuEnabled': 'Aktiv (Keystore)',
+  'bio.menuDisabled': 'Deaktiviert',
+  'bio.menuEnableAction': 'Aktivieren',
+  'bio.menuDisableAction': 'Deaktivieren',
+  'bio.menuLockNow': 'App sperren',
+  'bio.bannerTitle': 'Biometrische Anmeldung auf diesem Gerät aktivieren',
+  'bio.bannerDesc':
+    'Versiegeln Sie Ihr Keycloak-Offline-Token im Hardware-Keystore, um nach Inaktivität ohne erneute SSO-Eingabe zu entsperren.',
+  'bio.bannerDismiss': 'Später',
+  'bio.offlineExpired':
+    'Ihre Keycloak-Offline-Sitzung ist abgelaufen oder wurde widerrufen. Bitte melden Sie sich erneut per SSO an.',
+  'bio.errUnavailable': 'Biometrie-Hardware oder Aktualisierungs-Token nicht verfügbar.',
+  'bio.errFailed': 'Biometrische Prüfung abgebrochen oder fehlgeschlagen.',
+  'bio.restrictedAccessNotice':
+    'Eingeschränkte Play-Store-Version · Nur für freigegebene Konten',
 };
 
 const jaJP: TranslationDict = {
@@ -1622,6 +1719,38 @@ const jaJP: TranslationDict = {
   'admin.err.sessionExpired': 'セッションの有効期限が切れました。{role} で再サインインしてください。',
   'admin.err.forbidden': 'Keycloak UserInfo に必要な {role} 権限がありません。',
   'admin.err.actionFailed': '管理操作に失敗しました。',
+
+  'bio.lockTitle': '生体認証ロック解除',
+  'bio.lockDesc':
+    'Keycloak オフライントークンに連携した端末の生体認証で限定セッションを再開します。',
+  'bio.welcomeBack': 'ロック中 · 登録アカウント: {user}',
+  'bio.unlockButton': '生体認証でロック解除',
+  'bio.unlocking': '生体認証を確認中...',
+  'bio.signInSso': 'SSO でサインイン',
+  'bio.switchAccount': '生体認証ボルトを消去',
+  'bio.promptEnrollTitle': '生体認証ロック解除を有効化',
+  'bio.promptEnrollSubtitle':
+    'Keycloak オフライントークンを端末のハードウェア Keystore に保護保存します。',
+  'bio.promptUnlockTitle': 'Phedron Order Hub のロック解除',
+  'bio.promptUnlockSubtitle':
+    '生体認証でオフライントークンを復号します。',
+  'bio.promptCancel': 'キャンセル',
+  'bio.menuLabel': '生体認証ロック解除',
+  'bio.menuEnabled': '有効（Keystore）',
+  'bio.menuDisabled': '無効',
+  'bio.menuEnableAction': '有効化',
+  'bio.menuDisableAction': '無効化',
+  'bio.menuLockNow': '今すぐロック',
+  'bio.bannerTitle': 'この端末で生体認証ログインを有効化',
+  'bio.bannerDesc':
+    'Keycloak オフライントークンをハードウェア Keystore に保護し、アイドル復帰時に素早くロック解除できます。',
+  'bio.bannerDismiss': '後で',
+  'bio.offlineExpired':
+    'Keycloak のオフラインアイドル期限が切れたか失効しました。SSO で再度サインインしてください。',
+  'bio.errUnavailable': '生体認証ハードウェアまたは更新トークンが利用できません。',
+  'bio.errFailed': '生体認証がキャンセルされたか失敗しました。',
+  'bio.restrictedAccessNotice':
+    '限定公開 Play ストア版 · 許可された組織アカウント専用',
 };
 
 const heIL: TranslationDict = {
@@ -2019,6 +2148,38 @@ const heIL: TranslationDict = {
   'admin.err.sessionExpired': 'פג תוקף הסשן. התחבר מחדש עם הרשאת {role}.',
   'admin.err.forbidden': 'חסרה הרשאת {role} נדרשת בפרופיל Keycloak UserInfo.',
   'admin.err.actionFailed': 'בקשת הניהול נכשלה.',
+
+  'bio.lockTitle': 'פתיחה ביומטרית',
+  'bio.lockDesc':
+    'חדש את ההפעלה המוגבלת באמצעות זיהוי ביומטרי המגובה באסימון ה-Offline של Keycloak.',
+  'bio.welcomeBack': 'היישום נעול · חשבון רשום: {user}',
+  'bio.unlockButton': 'פתח באמצעות ביומטריה',
+  'bio.unlocking': 'מאמת ביומטריה...',
+  'bio.signInSso': 'התחבר עם SSO',
+  'bio.switchAccount': 'נקה כספת ביומטרית',
+  'bio.promptEnrollTitle': 'הפעלת פתיחה ביומטרית',
+  'bio.promptEnrollSubtitle':
+    'אשר זיהוי ביומטרי כדי להצפין את אסימון ה-Offline של Keycloak בכספת החומרה.',
+  'bio.promptUnlockTitle': 'פתיחת Phedron Order Hub',
+  'bio.promptUnlockSubtitle':
+    'אמת זיהוי ביומטרי כדי לפענח את אסימון ההפעלה.',
+  'bio.promptCancel': 'ביטול',
+  'bio.menuLabel': 'פתיחה ביומטרית',
+  'bio.menuEnabled': 'פעיל (Keystore)',
+  'bio.menuDisabled': 'כבוי',
+  'bio.menuEnableAction': 'הפעל',
+  'bio.menuDisableAction': 'השבת',
+  'bio.menuLockNow': 'נעל יישום',
+  'bio.bannerTitle': 'הפעל כניסה ביומטרית במכשיר זה',
+  'bio.bannerDesc':
+    'שמור את אסימון ה-Offline של Keycloak בכספת החומרה לפתיחה מהירה לאחר חוסר פעילות.',
+  'bio.bannerDismiss': 'לא כעת',
+  'bio.offlineExpired':
+    'תוקף הפעלת ה-Offline ב-Keycloak פג או בוטל. התחבר מחדש באמצעות SSO.',
+  'bio.errUnavailable': 'חומרה ביומטרית או אסימון רענון אינם זמינים.',
+  'bio.errFailed': 'האימות הביומטרי בוטל או נכשל.',
+  'bio.restrictedAccessNotice':
+    'גרסת Play Store מוגבלת · למשתמשים מורשים בלבד',
 };
 
 export const TRANSLATIONS: Record<LocaleCode, TranslationDict> = {

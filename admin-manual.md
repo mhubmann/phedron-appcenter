@@ -316,3 +316,66 @@ Platform administrators holding the Keycloak `ADMIN_ROLE` (`pac-admin`) gain acc
   - Finished `simulation_runs` (`status NOT IN ('queued', 'running')` and `COALESCE(finished_at, started_at) < cutoff_at`).
   - Stale `customers` (`created_at < cutoff_at`) together with their cascaded child `customer_addresses`.
 - **Master Data Preservation & Space Reclamation:** Master tables (`area_profiles`, `business_profiles`, `articles`) are never modified or truncated during reorganization. Immediately after commit, `db-grpc` executes `VACUUM ANALYZE` on `simulation_runs`, `customer_addresses`, and `customers` outside the transaction block to reclaim PostgreSQL disk pages and refresh query planner statistics.
+
+---
+
+## 8. Android Wrapper App (`com.phedron.orderhub`), Biometric Offline Login & Restricted Google Play Distribution
+
+Alongside the standard installable browser PWA, **Phedron Order Hub** ships a **Capacitor 8 Android wrapper** under `frontend/android/` (`applicationId: com.phedron.orderhub`) engineered for managed mobile devices with hardware-backed biometric unlock and non-public distribution.
+
+### Browser PWA vs. Android Wrapper Behavior
+
+| Capability | Browser PWA | Android Wrapper (`com.phedron.orderhub`) |
+| :--- | :--- | :--- |
+| **Install Prompt** | Shows browser **Install App** button (`usePWAInstall`). | Hidden automatically via `Capacitor.isNativePlatform()`. |
+| **OIDC Redirect Flow** | Full-page redirect to Keycloak (`<origin>/`). | Chrome Custom Tabs (`@capacitor/browser`) + deep-link callback `com.phedron.orderhub://oauth2redirect` (`@capacitor/app`). |
+| **OAuth2 Scope** | `openid profile email` (strictly transient in-memory tokens). | Adds `offline_access` when `KEYCLOAK_OFFLINE_ACCESS=true` (falls back gracefully if client disables `offline_access`). |
+| **Idle Timeout Behavior** | Revokes session and terminates cleanly. | When **Biometric Unlock** is enrolled, clears active in-memory session and shows the native **Biometric Lock** screen so the operator can resume quickly without losing the idle boundary. |
+| **Manual Log Off** | Revokes tokens and ends Keycloak SSO session. | Revokes tokens, clears transient memory, wipes the hardware biometric vault (`BiometricVault.clear()`), and removes Android Keystore keys. |
+
+### Native Security & Cryptographic Architecture (`BiometricVaultPlugin`)
+
+The custom native Capacitor plugin (`frontend/android/app/src/main/java/com/phedron/orderhub/BiometricVaultPlugin.java`, registered in `MainActivity.java`) never stores plaintext refresh tokens on disk:
+
+1. **Hardware Key Pair:** Generates a non-exportable **RSA-2048 OAEP (`SHA-256` / `MGF1-SHA1`)** key pair (`PHEDRON_OFFLINE_VAULT_RSA_V1`) inside `AndroidKeyStore` with `setUserAuthenticationRequired(true)` (`BIOMETRIC_STRONG`) and `setInvalidatedByBiometricEnrollment(true)`. Adding or changing device fingerprints invalidates the vault automatically (`KeyPermanentlyInvalidatedException`).
+2. **Hybrid Envelope & Silent Rotation:** The offline refresh token is encrypted using an ephemeral **AES-256-GCM** key whose raw key bytes are wrapped by the Keystore `PublicKey` (`updateTokenEnvelope`). This allows silent Keycloak refresh-token rotation while an active session runs without re-prompting the user, whereas unwrapping via the `PrivateKey` (`unlockToken`) strictly requires a fresh `BiometricPrompt` `CryptoObject` scan.
+3. **Backup & Transport Hardening:** `AndroidManifest.xml` enforces `android:allowBackup="false"`, `backup_rules.xml`, and `data_extraction_rules.xml` excluding `phedron_biometric_vault.xml` from Android cloud backups and device-to-device transfers; `network_security_config.xml` disables cleartext HTTP traffic in release builds.
+
+### Keycloak Configuration for Native Biometric Sessions
+
+Configure the OIDC client in Keycloak (`KEYCLOAK_CLIENT_ID`, or a dedicated native client) as follows:
+
+1. **Valid Redirect URIs:** Add `com.phedron.orderhub://oauth2redirect` (or custom `NATIVE_REDIRECT_URI`, plus optional verified HTTPS App Link `https://<host>/oauth2redirect`).
+2. **Valid Post Logout Redirect URIs:** Add `com.phedron.orderhub://oauth2redirect` alongside your web origin.
+3. **Client Scopes:** Ensure `offline_access` is assigned under **Optional** (or Default) client scopes so mobile users can mint offline refresh tokens while browser sessions continue using regular transient tokens.
+4. **Offline Session Idle & Max Lifespan:** Under **Realm Settings → Sessions** (or client overrides), set **Offline Session Idle** (default 30 days) and optionally **Offline Session Max** to match your corporate re-authentication policy. When Keycloak expires or revokes an offline token (`invalid_grant` / `400` / `401`), the wrapper clears its vault automatically and requires a fresh SSO login.
+5. **UserInfo Role Gating:** Keep `operator` (`ORDER_MANAGER_ROLE`) and `pac-admin` (`ADMIN_ROLE`) mapped into `/protocol/openid-connect/userinfo`. Even if a user installs the wrapper app, signing in without granted roles is denied cleanly.
+
+### Building & Non-Public Google Play Distribution
+
+**Never publish `com.phedron.orderhub` to the open Google Play Production track** while restricted to authorized personnel. Use either of Google's controlled distribution models:
+
+1. **Play Console Closed / Internal Testing (Authorized Email Allowlist):**
+   - Create the app in Google Play Console, leave **Production** empty/unpublished, and upload the signed `.aab` exclusively to **Internal Testing** (up to 100 testers) or a **Closed Testing** track.
+   - Maintain a strict Google Group / tester email allowlist containing only authorized operators. Users outside the allowlist cannot find or download the listing on Google Play.
+2. **Managed Google Play Private App (Enterprise MDM / Google Workspace):**
+   - Distribute as an **Organization Private App** bound to your organization ID so the app is only visible inside managed work profiles / enterprise EMM catalogs.
+
+**Build Commands & CI:**
+
+```sh
+# 1. Build web assets and sync into the Android Capacitor project
+cd frontend
+npm run cap:sync
+
+# 2. Build a signed Release Android App Bundle (.aab) via Gradle (uses env vars, never committed secrets)
+export PHEDRON_KEYSTORE_PATH=/secure/path/phedron-upload.jks
+export PHEDRON_KEYSTORE_PASSWORD='<keystore-password>'
+export PHEDRON_KEY_ALIAS='phedron-upload'
+export PHEDRON_KEY_PASSWORD='<key-password>'
+cd android
+./gradlew bundleRelease
+```
+
+In GitHub Actions, trigger **Build Private Android Wrapper (`.aab`)** (`.github/workflows/build-android.yml`) manually (`workflow_dispatch`) or via an `android-v*` tag to download the compiled `.aab` workflow artifact (add `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, and `ANDROID_KEY_PASSWORD` as repository secrets for signed Play Console uploads).
+

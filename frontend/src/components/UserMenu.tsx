@@ -2,7 +2,9 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   Check,
   ChevronDown,
+  Fingerprint,
   Globe,
+  Lock,
   LogIn,
   LogOut,
   Minus,
@@ -32,6 +34,11 @@ interface UserMenuProps {
   permissions: TransientPermissions | null;
   orderManagerRole: string;
   adminRole?: string;
+  biometricSupported?: boolean;
+  biometricEnrolled?: boolean;
+  onEnableBiometrics?: () => void;
+  onDisableBiometrics?: () => void;
+  onLockWithBiometrics?: () => void;
   onLogin: () => void;
   onLogout: () => void;
 }
@@ -43,6 +50,11 @@ export const UserMenu: React.FC<UserMenuProps> = ({
   permissions,
   orderManagerRole,
   adminRole = 'pac-admin',
+  biometricSupported = false,
+  biometricEnrolled = false,
+  onEnableBiometrics,
+  onDisableBiometrics,
+  onLockWithBiometrics,
   onLogin,
   onLogout,
 }) => {
@@ -293,6 +305,66 @@ export const UserMenu: React.FC<UserMenuProps> = ({
             </div>
           </div>
 
+          {/* Native Biometric Unlock & Lock Controls (Capacitor Wrapper Only) */}
+          {authenticated && biometricSupported && (
+            <div className="px-4 py-3 space-y-2">
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <span className="inline-flex items-center gap-1.5 font-medium text-slate-700 dark:text-slate-200">
+                  <Fingerprint className="h-3.5 w-3.5 text-cyan-700 dark:text-cyan-400" aria-hidden="true" />
+                  {t('bio.menuLabel')}
+                </span>
+                <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                  {biometricEnrolled ? t('bio.menuEnabled') : t('bio.menuDisabled')}
+                </span>
+              </div>
+              <div className="flex items-center gap-2">
+                {biometricEnrolled ? (
+                  <>
+                    {onLockWithBiometrics && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setOpen(false);
+                          onLockWithBiometrics();
+                        }}
+                        className="flex-1 min-h-[40px] inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-300 dark:border-[#1f3448] bg-white dark:bg-[#101b27] px-3 py-1.5 text-xs font-medium text-[#070c12] dark:text-white hover:bg-slate-50 dark:hover:bg-[#162636] transition-colors whitespace-nowrap"
+                      >
+                        <Lock className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                        {t('bio.menuLockNow')}
+                      </button>
+                    )}
+                    {onDisableBiometrics && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setOpen(false);
+                          onDisableBiometrics();
+                        }}
+                        className="min-h-[40px] inline-flex items-center justify-center rounded-lg border border-red-300 dark:border-red-900/70 bg-red-50 dark:bg-red-950/40 px-3 py-1.5 text-xs font-medium text-red-700 dark:text-red-300 hover:bg-red-100 dark:hover:bg-red-900/50 transition-colors whitespace-nowrap"
+                      >
+                        {t('bio.menuDisableAction')}
+                      </button>
+                    )}
+                  </>
+                ) : (
+                  onEnableBiometrics && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setOpen(false);
+                        onEnableBiometrics();
+                      }}
+                      className="w-full min-h-[40px] inline-flex items-center justify-center gap-1.5 rounded-lg border border-cyan-600 dark:border-cyan-400/50 bg-cyan-50 dark:bg-cyan-950/30 px-3 py-1.5 text-xs font-semibold text-cyan-800 dark:text-cyan-300 hover:bg-cyan-100 dark:hover:bg-cyan-900/40 transition-colors whitespace-nowrap"
+                    >
+                      <Fingerprint className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                      {t('bio.menuEnableAction')}
+                    </button>
+                  )
+                )}
+              </div>
+            </div>
+          )}
+
           {/* Session Actions (Log Off / Sign In) */}
           {(authenticated || keycloakConfigured) && (
             <div className="px-4 py-3">
@@ -304,7 +376,7 @@ export const UserMenu: React.FC<UserMenuProps> = ({
                     setOpen(false);
                     onLogout();
                   }}
-                  className="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-[#070c12] dark:bg-cyan-400 px-3.5 py-2 text-xs font-semibold text-white dark:text-[#050a0f] hover:bg-[#111c29] dark:hover:bg-cyan-300 transition-colors whitespace-nowrap"
+                  className="w-full min-h-[40px] inline-flex items-center justify-center gap-2 rounded-lg bg-[#070c12] dark:bg-cyan-400 px-3.5 py-2 text-xs font-semibold text-white dark:text-[#050a0f] hover:bg-[#111c29] dark:hover:bg-cyan-300 transition-colors whitespace-nowrap"
                 >
                   <LogOut className="h-3.5 w-3.5 rtl:rotate-180" aria-hidden="true" />
                   {t('nav.logOut')}
@@ -317,7 +389,7 @@ export const UserMenu: React.FC<UserMenuProps> = ({
                     setOpen(false);
                     onLogin();
                   }}
-                  className="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-[#070c12] dark:bg-cyan-400 px-3.5 py-2 text-xs font-semibold text-white dark:text-[#050a0f] hover:bg-[#111c29] dark:hover:bg-cyan-300 transition-colors whitespace-nowrap"
+                  className="w-full min-h-[40px] inline-flex items-center justify-center gap-2 rounded-lg bg-[#070c12] dark:bg-cyan-400 px-3.5 py-2 text-xs font-semibold text-white dark:text-[#050a0f] hover:bg-[#111c29] dark:hover:bg-cyan-300 transition-colors whitespace-nowrap"
                 >
                   <LogIn className="h-3.5 w-3.5 rtl:rotate-180" aria-hidden="true" />
                   {t('nav.signIn')}

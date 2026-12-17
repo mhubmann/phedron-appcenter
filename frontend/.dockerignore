@@ -1,5 +1,7 @@
 node_modules
 dist
+android
+.gradle
 .env
 .env.*
 !.env.example
