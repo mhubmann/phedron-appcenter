@@ -2,12 +2,17 @@ import asyncio
 import logging
 import uvicorn
 from .config import get_settings
+from .telemetry import configure_structured_logging
 from .tls import RuntimeTLSManager
 
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
-)
+_settings = get_settings()
+if _settings.OTEL_LOG_CORRELATION:
+    configure_structured_logging(_settings.OTEL_SERVICE_NAME)
+else:
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+    )
 
 
 class RuntimeTLSUvicornConfig(uvicorn.Config):

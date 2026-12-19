@@ -1,3 +1,4 @@
+import json
 import re
 from contextlib import asynccontextmanager
 from typing import Any
@@ -46,6 +47,16 @@ from .schemas import (
     SimulationStartRequest,
 )
 from .simulation_engine import SimulationManager
+from .telemetry import (
+    close_telemetry_forwarder,
+    forward_otlp_traces,
+    get_current_trace_id,
+    get_current_traceparent,
+    init_telemetry,
+    sanitize_otlp_trace_payload,
+    shutdown_telemetry,
+    telemetry_rate_limiter,
+)
 from .tls import RuntimeTLSManager
 
 settings = get_settings()
@@ -69,6 +80,8 @@ async def lifespan(_: FastAPI):
         await oms_client.close()
         await token_manager.close()
         await db_client.close()
+        await close_telemetry_forwarder()
+        shutdown_telemetry()
 
 
 app = FastAPI(
@@ -77,13 +90,36 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+init_telemetry(settings, app)
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origin_list,
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_headers=[
+        "Authorization",
+        "Content-Type",
+        "Accept",
+        "traceparent",
+        "tracestate",
+        "baggage",
+    ],
+    expose_headers=["traceparent", "X-Trace-Id", "Retry-After"],
+    max_age=600,
 )
+
+
+@app.middleware("http")
+async def attach_trace_response_headers(request: Request, call_next):
+    response = await call_next(request)
+    trace_id = get_current_trace_id()
+    traceparent = get_current_traceparent()
+    if trace_id:
+        response.headers.setdefault("X-Trace-Id", trace_id)
+    if traceparent:
+        response.headers.setdefault("traceparent", traceparent)
+    return response
 
 
 _CUSTOMER_NO_PATH_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
@@ -504,3 +540,84 @@ async def reorganize_admin_db(
     except DatabaseValidationError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     return AdminDbReorgOut(**payload)
+
+
+@app.post("/api/telemetry/v1/traces", status_code=status.HTTP_202_ACCEPTED)
+async def ingest_browser_traces(
+    request: Request,
+    auth_ctx: dict[str, Any] = Depends(require_authenticated_app_user),
+) -> dict[str, Any]:
+    """
+    Authenticated, size-limited, PII-scrubbed OTLP/HTTP JSON trace proxy.
+    Keeps the internal OpenTelemetry Collector private while avoiding cross-origin
+    collector CORS exposure for browser and Capacitor PWA clients.
+    """
+    subject = str(auth_ctx.get("sub") or (request.client.host if request.client else "unknown"))
+    if not telemetry_rate_limiter.allow(subject):
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Telemetry ingest rate limit exceeded.",
+            headers={"Retry-After": "60"},
+        )
+
+    content_type = (request.headers.get("content-type") or "").split(";", 1)[0].strip().lower()
+    if content_type != "application/json":
+        raise HTTPException(
+            status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
+            detail="Content-Type must be application/json.",
+        )
+
+    raw_length = request.headers.get("content-length")
+    if raw_length is not None:
+        try:
+            if int(raw_length) > settings.OTEL_MAX_INGEST_BYTES:
+                raise HTTPException(
+                    status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                    detail="Trace batch exceeds maximum allowed payload size.",
+                )
+        except ValueError:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Invalid Content-Length header.",
+            )
+
+    raw_body = await request.body()
+    if len(raw_body) > settings.OTEL_MAX_INGEST_BYTES:
+        raise HTTPException(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            detail="Trace batch exceeds maximum allowed payload size.",
+        )
+
+    try:
+        parsed_body = json.loads(raw_body)
+    except json.JSONDecodeError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Malformed JSON trace batch.",
+        ) from exc
+
+    try:
+        sanitized, span_count = sanitize_otlp_trace_payload(
+            parsed_body,
+            app_env=settings.APP_ENV,
+            max_spans=settings.OTEL_MAX_INGEST_SPANS,
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc),
+        ) from exc
+
+    forwarded = False
+    if settings.otel_traces_endpoint:
+        try:
+            forwarded = await forward_otlp_traces(settings, sanitized)
+        except Exception:
+            # Return 503 so offline-capable PWA clients keep the batch queued and retry cleanly.
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Telemetry collector temporarily unavailable.",
+                headers={"Retry-After": "15"},
+            )
+
+    return {"accepted": span_count, "forwarded": forwarded}

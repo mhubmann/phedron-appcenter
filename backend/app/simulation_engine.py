@@ -1,6 +1,7 @@
 import asyncio
 import copy
 import random
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
@@ -22,6 +23,7 @@ from .schemas import (
     OMSTimeSlotCapacity,
     TemperatureContributionOut,
 )
+from .telemetry import get_tracer
 
 
 @dataclass
@@ -335,83 +337,109 @@ class SimulationManager:
         articles: list[ArticleData],
     ) -> None:
         semaphore = asyncio.Semaphore(state.concurrency)
+        tracer = get_tracer("phedron.simulation")
+        run_span_cm = (
+            tracer.start_as_current_span("simulation.run") if tracer is not None else nullcontext()
+        )
 
-        try:
-            existing_pool = await build_existing_customer_pool(
-                self._db_client,
-                profile,
-                state.target_orders,
-                state.existing_customer_ratio,
-            )
-            if existing_pool.shortfall > 0:
-                requested_pct = int(round(state.existing_customer_ratio * 100))
-                new_customers_planned = state.target_orders - existing_pool.available_existing
-                if existing_pool.available_existing == 0:
-                    detail = (
-                        f"Requested {existing_pool.desired_existing} existing customers "
-                        f"({requested_pct}% of {state.target_orders} orders), but 0 eligible "
-                        f"customers were found in the database. Fulfilling all "
-                        f"{new_customers_planned} orders with newly generated customers."
-                    )
-                else:
-                    detail = (
-                        f"Requested {existing_pool.desired_existing} existing customers "
-                        f"({requested_pct}% of {state.target_orders} orders), but only "
-                        f"{existing_pool.available_existing} eligible customers are available "
-                        f"in the database. Using all {existing_pool.available_existing} "
-                        f"available customers and fulfilling the remaining "
-                        f"{new_customers_planned} orders with newly generated customers."
-                    )
-                async with self._state_lock:
-                    state.append_event(
-                        shopper_id=0,
-                        customer_no="-",
-                        reservation_no=None,
-                        action="CUSTOMER_POOL_GUARDRAIL",
-                        reason="OK",
-                        detail=detail,
-                    )
-                await self._persist_progress(state)
+        with run_span_cm as span:
+            if span is not None:
+                span.set_attribute("simulation.run_id", str(state.run_id))
+                span.set_attribute("simulation.area_profile_id", state.area_profile_id)
+                span.set_attribute("simulation.target_orders", state.target_orders)
+                span.set_attribute("simulation.concurrency", state.concurrency)
+                span.set_attribute("simulation.mode", state.mode)
+                span.set_attribute("simulation.triggered_by", state.triggered_by)
 
-            assigned_existing: dict[int, CustomerData] = {}
-            if existing_pool.customers:
-                chosen_slots = random.sample(
-                    range(1, state.target_orders + 1),
-                    k=len(existing_pool.customers),
+            try:
+                existing_pool = await build_existing_customer_pool(
+                    self._db_client,
+                    profile,
+                    state.target_orders,
+                    state.existing_customer_ratio,
                 )
-                assigned_existing = dict(zip(chosen_slots, existing_pool.customers))
+                if span is not None:
+                    span.set_attribute("simulation.shortfall", existing_pool.shortfall)
+                    span.set_attribute("simulation.existing_available", existing_pool.available_existing)
 
-            async def bounded_shopper(shopper_idx: int) -> None:
-                async with semaphore:
-                    if state.cancelled:
-                        return
-                    await self._run_virtual_shopper(
-                        shopper_idx,
-                        state,
-                        profile,
-                        business_profile,
-                        articles,
-                        preselected_existing=assigned_existing.get(shopper_idx),
+                if existing_pool.shortfall > 0:
+                    requested_pct = int(round(state.existing_customer_ratio * 100))
+                    new_customers_planned = state.target_orders - existing_pool.available_existing
+                    if existing_pool.available_existing == 0:
+                        detail = (
+                            f"Requested {existing_pool.desired_existing} existing customers "
+                            f"({requested_pct}% of {state.target_orders} orders), but 0 eligible "
+                            f"customers were found in the database. Fulfilling all "
+                            f"{new_customers_planned} orders with newly generated customers."
+                        )
+                    else:
+                        detail = (
+                            f"Requested {existing_pool.desired_existing} existing customers "
+                            f"({requested_pct}% of {state.target_orders} orders), but only "
+                            f"{existing_pool.available_existing} eligible customers are available "
+                            f"in the database. Using all {existing_pool.available_existing} "
+                            f"available customers and fulfilling the remaining "
+                            f"{new_customers_planned} orders with newly generated customers."
+                        )
+                    async with self._state_lock:
+                        state.append_event(
+                            shopper_id=0,
+                            customer_no="-",
+                            reservation_no=None,
+                            action="CUSTOMER_POOL_GUARDRAIL",
+                            reason="OK",
+                            detail=detail,
+                        )
+                    await self._persist_progress(state)
+
+                assigned_existing: dict[int, CustomerData] = {}
+                if existing_pool.customers:
+                    chosen_slots = random.sample(
+                        range(1, state.target_orders + 1),
+                        k=len(existing_pool.customers),
                     )
+                    assigned_existing = dict(zip(chosen_slots, existing_pool.customers))
 
-            shoppers = [bounded_shopper(idx + 1) for idx in range(state.target_orders)]
-            await asyncio.gather(*shoppers)
-            state.status = "cancelled" if state.cancelled else "completed"
-        except asyncio.CancelledError:
-            state.status = "cancelled"
-        except Exception as exc:
-            state.status = "failed"
-            state.append_event(
-                shopper_id=0,
-                customer_no="-",
-                reservation_no=None,
-                action="RUN_ERROR",
-                reason="INTERNAL_ERROR",
-                detail=str(exc),
-            )
-        finally:
-            state.finished_at = datetime.now(timezone.utc)
-            await self._persist_progress(state)
+                async def bounded_shopper(shopper_idx: int) -> None:
+                    async with semaphore:
+                        if state.cancelled:
+                            return
+                        await self._run_virtual_shopper(
+                            shopper_idx,
+                            state,
+                            profile,
+                            business_profile,
+                            articles,
+                            preselected_existing=assigned_existing.get(shopper_idx),
+                        )
+
+                shoppers = [bounded_shopper(idx + 1) for idx in range(state.target_orders)]
+                await asyncio.gather(*shoppers)
+                state.status = "cancelled" if state.cancelled else "completed"
+            except asyncio.CancelledError:
+                state.status = "cancelled"
+            except Exception as exc:
+                state.status = "failed"
+                if span is not None:
+                    span.record_exception(exc)
+                state.append_event(
+                    shopper_id=0,
+                    customer_no="-",
+                    reservation_no=None,
+                    action="RUN_ERROR",
+                    reason="INTERNAL_ERROR",
+                    detail=str(exc),
+                )
+            finally:
+                if span is not None:
+                    span.set_attribute("simulation.status", state.status)
+                    span.set_attribute("simulation.completed_orders", state.completed_orders)
+                    span.set_attribute("simulation.failed_orders", state.failed_orders)
+                    span.set_attribute("simulation.aborted_orders", state.aborted_orders)
+                    span.set_attribute("simulation.existing_reused", state.existing_customers_reused)
+                    span.set_attribute("simulation.new_created", state.new_customers_created)
+                state.finished_at = datetime.now(timezone.utc)
+                await self._persist_progress(state)
 
     async def _abort_reservation(
         self,
@@ -440,6 +468,34 @@ class SimulationManager:
             )
 
     async def _run_virtual_shopper(
+        self,
+        shopper_id: int,
+        state: LiveRunState,
+        profile: AreaProfileData,
+        business_profile: BusinessProfileData,
+        articles: list[ArticleData],
+        preselected_existing: CustomerData | None = None,
+    ) -> None:
+        tracer = get_tracer("phedron.simulation")
+        shopper_span_cm = (
+            tracer.start_as_current_span("simulation.shopper") if tracer is not None else nullcontext()
+        )
+        with shopper_span_cm as span:
+            if span is not None:
+                span.set_attribute("simulation.run_id", str(state.run_id))
+                span.set_attribute("simulation.shopper_id", shopper_id)
+                span.set_attribute("simulation.area_profile_id", state.area_profile_id)
+                span.set_attribute("simulation.customer_reused", preselected_existing is not None)
+            await self._run_virtual_shopper_impl(
+                shopper_id=shopper_id,
+                state=state,
+                profile=profile,
+                business_profile=business_profile,
+                articles=articles,
+                preselected_existing=preselected_existing,
+            )
+
+    async def _run_virtual_shopper_impl(
         self,
         shopper_id: int,
         state: LiveRunState,

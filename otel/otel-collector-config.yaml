@@ -1,0 +1,37 @@
+# Internal OpenTelemetry Collector configuration (no public host ports exposed).
+# Run with: docker compose --profile observability up -d
+
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+      http:
+        endpoint: 0.0.0.0:4318
+
+processors:
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: 256
+    spike_limit_mib: 64
+  batch:
+    timeout: 5s
+    send_batch_size: 256
+
+exporters:
+  # Safe local development exporter (writes summary lines to collector stdout).
+  debug:
+    verbosity: basic
+
+  # Production example (uncomment and supply endpoint/auth via container env or secrets):
+  # otlphttp:
+  #   endpoint: https://traces.internal.example.com
+  #   headers:
+  #     Authorization: "Bearer ${env:OTEL_UPSTREAM_TOKEN}"
+
+service:
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [memory_limiter, batch]
+      exporters: [debug]

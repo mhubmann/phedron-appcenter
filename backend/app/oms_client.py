@@ -1,6 +1,7 @@
 import asyncio
 import random
 import uuid
+from contextlib import nullcontext
 from datetime import datetime, timezone
 from typing import Any, Literal
 import httpx
@@ -11,6 +12,7 @@ from .schemas import (
     OMSCustomerOrderPlanningResponse,
     OMSReservationAbortResponse,
 )
+from .telemetry import get_tracer
 from .tls import RuntimeTLSManager
 
 
@@ -86,60 +88,97 @@ class OMSClient:
 
     async def _post(self, path: str, message_type: str, payload: dict[str, Any]) -> dict[str, Any]:
         failed_token: str | None = None
+        tracer = get_tracer("phedron.oms")
+        span_cm = (
+            tracer.start_as_current_span(f"oms.post {path}") if tracer is not None else nullcontext()
+        )
 
-        for attempt in range(self.MAX_RETRIES + 1):
-            client = await self._get_client()
-            if failed_token is not None:
-                token = await self._token_manager.get_access_token(invalidate_if_matches=failed_token)
-                failed_token = None
-            else:
-                token = await self._token_manager.get_access_token()
+        with span_cm as span:
+            if span is not None:
+                span.set_attribute("oms.path", path)
+                if message_type.strip():
+                    span.set_attribute("oms.ce_type", message_type.strip())
 
-            headers = self._build_headers(token, message_type)
+            for attempt in range(self.MAX_RETRIES + 1):
+                client = await self._get_client()
+                if failed_token is not None:
+                    token = await self._token_manager.get_access_token(invalidate_if_matches=failed_token)
+                    failed_token = None
+                else:
+                    token = await self._token_manager.get_access_token()
 
-            try:
-                response = await client.post(path, json=payload, headers=headers)
-            except httpx.TimeoutException as exc:
-                if attempt < self.MAX_RETRIES:
-                    await asyncio.sleep(self._retry_delay_seconds(attempt))
-                    continue
-                raise OMSClientError(408, f"Request timed out after retries: {exc}", disposition="abandon") from exc
-            except httpx.TransportError as exc:
-                if attempt < self.MAX_RETRIES:
-                    await asyncio.sleep(self._retry_delay_seconds(attempt))
-                    continue
-                raise OMSClientError(503, f"Transport error after retries: {exc}", disposition="abandon") from exc
+                headers = self._build_headers(token, message_type)
+                if span is not None:
+                    span.set_attribute("oms.attempt", attempt + 1)
+                    span.set_attribute("oms.ce_id", headers["ce-id"])
 
-            status_code = response.status_code
+                try:
+                    response = await client.post(path, json=payload, headers=headers)
+                except httpx.TimeoutException as exc:
+                    if attempt < self.MAX_RETRIES:
+                        await asyncio.sleep(self._retry_delay_seconds(attempt))
+                        continue
+                    if span is not None:
+                        span.set_attribute("oms.status_code", 408)
+                        span.set_attribute("oms.disposition", "abandon")
+                        span.record_exception(exc)
+                    raise OMSClientError(408, f"Request timed out after retries: {exc}", disposition="abandon") from exc
+                except httpx.TransportError as exc:
+                    if attempt < self.MAX_RETRIES:
+                        await asyncio.sleep(self._retry_delay_seconds(attempt))
+                        continue
+                    if span is not None:
+                        span.set_attribute("oms.status_code", 503)
+                        span.set_attribute("oms.disposition", "abandon")
+                        span.record_exception(exc)
+                    raise OMSClientError(503, f"Transport error after retries: {exc}", disposition="abandon") from exc
 
-            if 200 <= status_code < 300:
-                return response.json()
+                status_code = response.status_code
+                if span is not None:
+                    span.set_attribute("oms.status_code", status_code)
 
-            # 400 -> abort intervention immediately (no retry)
-            if status_code == 400:
-                raise OMSClientError(400, response.text, disposition="abort")
+                if 200 <= status_code < 300:
+                    if span is not None:
+                        span.set_attribute("oms.disposition", "ok")
+                    return response.json()
 
-            # 401 / 403 -> obtain new token and retry (max retries: 3)
-            if status_code in (401, 403):
-                if attempt < self.MAX_RETRIES:
-                    failed_token = token
-                    continue
+                # 400 -> abort intervention immediately (no retry)
+                if status_code == 400:
+                    if span is not None:
+                        span.set_attribute("oms.disposition", "abort")
+                    raise OMSClientError(400, response.text, disposition="abort")
+
+                # 401 / 403 -> obtain new token and retry (max retries: 3)
+                if status_code in (401, 403):
+                    if attempt < self.MAX_RETRIES:
+                        failed_token = token
+                        continue
+                    if span is not None:
+                        span.set_attribute("oms.disposition", "abandon")
+                    raise OMSClientError(status_code, response.text, disposition="abandon")
+
+                # 408 / 5xx -> delayed retries (new token if necessary via get_access_token, max retries: 3)
+                if status_code == 408 or 500 <= status_code < 600:
+                    if attempt < self.MAX_RETRIES:
+                        await asyncio.sleep(self._retry_delay_seconds(attempt))
+                        continue
+                    if span is not None:
+                        span.set_attribute("oms.disposition", "abandon")
+                    raise OMSClientError(status_code, response.text, disposition="abandon")
+
+                # All other 4xx states -> abandon; increase failure counter (no retry)
+                if 400 <= status_code < 500:
+                    if span is not None:
+                        span.set_attribute("oms.disposition", "abandon")
+                    raise OMSClientError(status_code, response.text, disposition="abandon")
+
+                if span is not None:
+                    span.set_attribute("oms.disposition", "abandon")
                 raise OMSClientError(status_code, response.text, disposition="abandon")
 
-            # 408 / 5xx -> delayed retries (new token if necessary via get_access_token, max retries: 3)
-            if status_code == 408 or 500 <= status_code < 600:
-                if attempt < self.MAX_RETRIES:
-                    await asyncio.sleep(self._retry_delay_seconds(attempt))
-                    continue
-                raise OMSClientError(status_code, response.text, disposition="abandon")
-
-            # All other 4xx states -> abandon; increase failure counter (no retry)
-            if 400 <= status_code < 500:
-                raise OMSClientError(status_code, response.text, disposition="abandon")
-
-            raise OMSClientError(status_code, response.text, disposition="abandon")
-
-        raise OMSClientError(500, "Exceeded maximum retry attempts", disposition="abandon")
+            if span is not None:
+                span.set_attribute("oms.disposition", "abandon")
+            raise OMSClientError(500, "Exceeded maximum retry attempts", disposition="abandon")
 
     async def customer_order_planning(
         self,

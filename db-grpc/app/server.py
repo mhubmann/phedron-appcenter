@@ -1145,6 +1145,9 @@ def _build_server_credentials(settings: Settings) -> grpc.ServerCredentials:
 
 async def serve() -> None:
     settings = get_settings()
+    from .telemetry import init_telemetry, shutdown_telemetry
+
+    init_telemetry(settings)
     pool = await asyncpg.create_pool(
         dsn=settings.asyncpg_dsn,
         min_size=settings.POSTGRES_POOL_MIN_SIZE,
@@ -1191,6 +1194,7 @@ async def serve() -> None:
     await stop_event.wait()
     await server.stop(grace=5.0)
     await pool.close()
+    shutdown_telemetry()
 
 
 if __name__ == "__main__":

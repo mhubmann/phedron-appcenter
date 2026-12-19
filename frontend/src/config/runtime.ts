@@ -11,6 +11,9 @@ export interface RuntimeEnv {
   API_BASE_URL: string;
   NATIVE_REDIRECT_URI: string;
   KEYCLOAK_OFFLINE_ACCESS: boolean;
+  OTEL_ENABLED: boolean;
+  OTEL_SERVICE_NAME: string;
+  OTEL_SAMPLE_RATE: number;
 }
 
 declare global {
@@ -26,6 +29,9 @@ declare global {
       API_BASE_URL: string;
       NATIVE_REDIRECT_URI: string;
       KEYCLOAK_OFFLINE_ACCESS: string | boolean;
+      OTEL_ENABLED: string | boolean;
+      OTEL_SERVICE_NAME: string;
+      OTEL_SAMPLE_RATE: string | number;
     }>;
   }
 }
@@ -38,6 +44,12 @@ function parseOptionalBool(value: unknown, fallback: boolean): boolean {
     if (norm === 'false' || norm === '0' || norm === 'no') return false;
   }
   return fallback;
+}
+
+function parseSampleRate(value: unknown, fallback: number): number {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return fallback;
+  return Math.max(0, Math.min(1, num));
 }
 
 export function getRuntimeConfig(): RuntimeEnv {
@@ -66,6 +78,16 @@ export function getRuntimeConfig(): RuntimeEnv {
     KEYCLOAK_OFFLINE_ACCESS: parseOptionalBool(
       winEnv.KEYCLOAK_OFFLINE_ACCESS ?? import.meta.env.VITE_KEYCLOAK_OFFLINE_ACCESS,
       isNative
+    ),
+    OTEL_ENABLED: parseOptionalBool(
+      winEnv.OTEL_ENABLED ?? import.meta.env.VITE_OTEL_ENABLED,
+      false
+    ),
+    OTEL_SERVICE_NAME:
+      winEnv.OTEL_SERVICE_NAME || import.meta.env.VITE_OTEL_SERVICE_NAME || 'phedron-frontend',
+    OTEL_SAMPLE_RATE: parseSampleRate(
+      winEnv.OTEL_SAMPLE_RATE ?? import.meta.env.VITE_OTEL_SAMPLE_RATE,
+      1.0
     ),
   };
 }

@@ -32,6 +32,7 @@ import { RunHistoryView } from './components/RunHistoryView';
 import { UserMenu } from './components/UserMenu';
 import { getRuntimeConfig } from './config/runtime';
 import { usePreferences } from './contexts/PreferencesContext';
+import { flushTelemetryQueue } from './telemetry/otel';
 import type {
   AreaProfile,
   Article,
@@ -136,6 +137,7 @@ export default function App() {
       if (result.authenticated) {
         setTerminatedReason(null);
         setBiometricFeedback(null);
+        void flushTelemetryQueue();
         if (result.permissions?.orderManagerOperator && runtimeCfg.API_BASE_URL) {
           void loadWorkspaceData();
         }

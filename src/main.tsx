@@ -6,9 +6,11 @@ import {
   PreferencesProvider,
   applyInitialDocumentPreferences,
 } from './contexts/PreferencesContext';
+import { initBrowserTelemetry } from './telemetry/otel';
 import './index.css';
 
 applyInitialDocumentPreferences();
+initBrowserTelemetry();
 registerSW({ immediate: true });
 
 createRoot(document.getElementById('root')!).render(

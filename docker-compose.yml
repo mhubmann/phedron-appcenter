@@ -47,6 +47,13 @@ services:
       REGION_PROFILES_DIR: ${REGION_PROFILES_DIR:-/etc/phedron/config/regions}
       BUSINESS_PROFILES_DIR: ${BUSINESS_PROFILES_DIR:-/etc/phedron/config/businesses}
       ARTICLES_INGEST_FILE: ${ARTICLES_INGEST_FILE:-/etc/phedron/config/articles/articles.json}
+      OTEL_ENABLED: ${OTEL_ENABLED:-false}
+      OTEL_SERVICE_NAME: ${OTEL_DB_GRPC_SERVICE_NAME:-phedron-db-grpc}
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      OTEL_EXPORTER_OTLP_HEADERS: ${OTEL_EXPORTER_OTLP_HEADERS:-}
+      OTEL_EXPORTER_OTLP_HEADERS_FILE: ${OTEL_EXPORTER_OTLP_HEADERS_FILE:-}
+      OTEL_SAMPLE_RATE: ${OTEL_SAMPLE_RATE:-1.0}
+      OTEL_LOG_CORRELATION: ${OTEL_LOG_CORRELATION:-true}
     healthcheck:
       test:
         [
@@ -125,6 +132,15 @@ services:
       SCHEDULER_BUSINESS_PROFILE_CODE: ${SCHEDULER_BUSINESS_PROFILE_CODE:-ecom_food}
       SCHEDULER_CONCURRENCY: ${SCHEDULER_CONCURRENCY:-5}
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:8080,https://localhost:8080}
+      OTEL_ENABLED: ${OTEL_ENABLED:-false}
+      OTEL_SERVICE_NAME: ${OTEL_BACKEND_SERVICE_NAME:-phedron-backend}
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      OTEL_EXPORTER_OTLP_HEADERS: ${OTEL_EXPORTER_OTLP_HEADERS:-}
+      OTEL_EXPORTER_OTLP_HEADERS_FILE: ${OTEL_EXPORTER_OTLP_HEADERS_FILE:-}
+      OTEL_SAMPLE_RATE: ${OTEL_SAMPLE_RATE:-1.0}
+      OTEL_LOG_CORRELATION: ${OTEL_LOG_CORRELATION:-true}
+      OTEL_MAX_INGEST_BYTES: ${OTEL_MAX_INGEST_BYTES:-262144}
+      OTEL_MAX_INGEST_SPANS: ${OTEL_MAX_INGEST_SPANS:-200}
     ports:
       - "${BACKEND_PORT:-8443}:8443"
     healthcheck:
@@ -161,8 +177,22 @@ services:
       NATIVE_REDIRECT_URI: ${NATIVE_REDIRECT_URI:-com.phedron.orderhub://oauth2redirect}
       KEYCLOAK_OFFLINE_ACCESS: ${KEYCLOAK_OFFLINE_ACCESS:-true}
       API_BASE_URL: ${API_BASE_URL:-https://localhost:8443}
+      OTEL_ENABLED: ${OTEL_ENABLED:-false}
+      OTEL_SERVICE_NAME: ${OTEL_FRONTEND_SERVICE_NAME:-phedron-frontend}
+      OTEL_SAMPLE_RATE: ${OTEL_SAMPLE_RATE:-1.0}
     ports:
       - "${FRONTEND_PORT:-8080}:8080"
+    networks:
+      - oms_sim_net
+
+  otel-collector:
+    image: docker.io/otel/opentelemetry-collector-contrib:0.115.0
+    container_name: oms-sim-otel-collector
+    profiles: ["observability"]
+    restart: unless-stopped
+    command: ["--config=/etc/otelcol-contrib/config.yaml"]
+    volumes:
+      - ./otel/otel-collector-config.yaml:/etc/otelcol-contrib/config.yaml:ro,Z
     networks:
       - oms_sim_net
 

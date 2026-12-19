@@ -379,3 +379,28 @@ cd android
 
 In GitHub Actions, trigger **Build Private Android Wrapper (`.aab`)** (`.github/workflows/build-android.yml`) manually (`workflow_dispatch`) or via an `android-v*` tag to download the compiled `.aab` workflow artifact (add `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, and `ANDROID_KEY_PASSWORD` as repository secrets for signed Play Console uploads).
 
+---
+
+## 9. OpenTelemetry End-to-End Tracing, Offline PWA Queuing & CORS Security
+
+When `OTEL_ENABLED=true`, Phedron propagates **W3C Trace Context (`traceparent` / `tracestate`)** end to end across every tier:
+
+`Browser / Capacitor PWA` → `FastAPI backend` (HTTP server span + trace-correlated JSON logs) → outbound `HTTPX` (`Keycloak` & `OMS REST/JSON` with CloudEvents `oms.ce_id`/`oms.ce_type`) and `db-grpc` (HTTP/2 gRPC server span, health checks dropped) → `asyncpg` (PostgreSQL query spans with **`capture_parameters=False`** so raw SQL bind parameters containing customer PII are never recorded).
+
+### Same-API Authenticated Browser Proxy & Offline PWA Queue
+
+- **No Public Collector Exposure:** Browser clients never talk directly to the OpenTelemetry Collector and never receive `OTEL_EXPORTER_OTLP_ENDPOINT` or `OTEL_EXPORTER_OTLP_HEADERS` in `window.__ENV__`. Instead, client spans post to the authenticated backend proxy **`POST /api/telemetry/v1/traces`** (`Authorization: Bearer <token>`, rate-limited per user, strict `application/json`, size/span caps, hex ID & timestamp validation, sensitive attribute scrubbing, and pinned `service.name="phedron-frontend"`).
+- **Offline Buffering:** Browser spans are queued in a bounded IndexedDB store (`phedron_otel_queue`, max **500 spans**, **24-hour TTL**, FIFO eviction, in-memory fallback if IndexedDB is unavailable). Queued batches flush automatically on `online`, `visibilitychange` (`keepalive: true` when hidden), sign-in, and every **15 seconds**. On network outages, `401`, `429`, or collector `503`, spans remain queued until recovery; malformed `400`/`413` batches are discarded.
+- **CORS & Header Propagation Policy:** Wildcard `*` origins are rejected in `CORS_ORIGINS` (explicit `https://`, `http://`, or `capacitor://` origins required). The backend permits only `GET`, `POST`, `OPTIONS` with headers `Authorization`, `Content-Type`, `Accept`, `traceparent`, `tracestate`, and `baggage`, exposing `traceparent`, `X-Trace-Id`, and `Retry-After`. The browser only injects `traceparent` on relative `/api/*` paths or the exact configured `API_BASE_URL` origin — never on Keycloak or third-party endpoints.
+
+### Running the Optional Internal Collector
+
+Start the bundled collector on the private `oms_sim_net` network (no public ports exposed) using the `observability` Compose profile:
+
+```sh
+OTEL_ENABLED=true docker compose --profile observability up -d
+```
+
+Customize upstream export (Tempo, Jaeger, or SaaS OTLP/HTTP) in `otel/otel-collector-config.yaml` and supply collector auth headers server-side via `OTEL_EXPORTER_OTLP_HEADERS` or `OTEL_EXPORTER_OTLP_HEADERS_FILE` (`/run/secrets/otel_exporter_otlp_headers`).
+
+

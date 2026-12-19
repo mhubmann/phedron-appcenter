@@ -1,5 +1,10 @@
 import { ensureValidAccessToken } from '../auth/keycloak';
 import { getRuntimeConfig } from '../config/runtime';
+import {
+  parameterizeApiRoute,
+  shouldPropagateTraceHeader,
+  startClientSpan,
+} from '../telemetry/otel';
 import type {
   AdminDbInitRequest,
   AdminDbInitResult,
@@ -28,27 +33,62 @@ async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
     throw new ApiError(0, 'API_BASE_URL is not configured in runtime environment.');
   }
 
-  const token = await ensureValidAccessToken();
-  const headers = new Headers(init?.headers || {});
-  headers.set('Accept', 'application/json');
-  if (init?.body) {
-    headers.set('Content-Type', 'application/json');
-  }
-  if (token) {
-    headers.set('Authorization', `Bearer ${token}`);
-  }
+  const method = (init?.method || 'GET').toUpperCase();
+  const routeTemplate = parameterizeApiRoute(path);
+  const fullUrl = `${API_BASE_URL}${path}`;
+  const isOnline = typeof navigator === 'undefined' ? true : navigator.onLine !== false;
 
-  const response = await fetch(`${API_BASE_URL}${path}`, {
-    ...init,
-    headers,
+  const span = startClientSpan(`${method} ${routeTemplate}`, {
+    kind: 3, // SPAN_KIND_CLIENT
+    routePath: routeTemplate,
+    attributes: {
+      'http.request.method': method,
+      'url.path': routeTemplate,
+      'network.online': isOnline,
+    },
   });
 
-  if (!response.ok) {
-    const text = await response.text();
-    throw new ApiError(response.status, text || `HTTP ${response.status}`);
-  }
+  try {
+    const token = await ensureValidAccessToken();
+    const headers = new Headers(init?.headers || {});
+    headers.set('Accept', 'application/json');
+    if (init?.body) {
+      headers.set('Content-Type', 'application/json');
+    }
+    if (token) {
+      headers.set('Authorization', `Bearer ${token}`);
+    }
+    if (span.traceparent && shouldPropagateTraceHeader(fullUrl)) {
+      headers.set('traceparent', span.traceparent);
+    }
 
-  return (await response.json()) as T;
+    const response = await fetch(fullUrl, {
+      ...init,
+      headers,
+    });
+
+    span.setAttribute('http.response.status_code', response.status);
+    const serverTraceId = response.headers.get('X-Trace-Id');
+    if (serverTraceId) {
+      span.setAttribute('phedron.trace_id', serverTraceId);
+    }
+
+    if (!response.ok) {
+      const text = await response.text();
+      span.end('error', `HTTP ${response.status}`);
+      throw new ApiError(response.status, text || `HTTP ${response.status}`);
+    }
+
+    span.end('ok');
+    return (await response.json()) as T;
+  } catch (err) {
+    if (!(err instanceof ApiError)) {
+      const message = err instanceof Error ? err.message : 'Network error';
+      span.recordError(message);
+      span.end('error', message);
+    }
+    throw err;
+  }
 }
 
 export const apiClient = {

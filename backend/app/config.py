@@ -83,13 +83,16 @@ def resolve_secret_value(
     )
 
 
-def _normalize_header_pair(raw_name: str, raw_value: object) -> tuple[str, str]:
+def _normalize_header_pair(
+    raw_name: str, raw_value: object, *, allow_authorization: bool = False
+) -> tuple[str, str]:
     header_name = raw_name.strip()
     if not header_name or not _HTTP_HEADER_NAME_RE.match(header_name):
         raise ValueError(
             f"Invalid custom HTTP header name {raw_name!r}. Header names must follow RFC HTTP token syntax."
         )
-    if header_name.lower() in _RESERVED_HEADER_NAMES:
+    blocked = {"content-length", "host"} if allow_authorization else _RESERVED_HEADER_NAMES
+    if header_name.lower() in blocked:
         raise ValueError(
             f"Custom HTTP header {header_name!r} cannot override reserved transport header."
         )
@@ -116,7 +119,12 @@ def _normalize_header_pair(raw_name: str, raw_value: object) -> tuple[str, str]:
     return header_name, header_value
 
 
-def parse_custom_headers(raw_headers: str) -> dict[str, str]:
+def parse_custom_headers(
+    raw_headers: str,
+    *,
+    env_name: str = "OMS_CUSTOM_HEADERS",
+    allow_authorization: bool = False,
+) -> dict[str, str]:
     """
     Parse dynamic outbound HTTP headers from either:
       1. JSON object string: '{"X-Custom-Header": "value", "X-List": ["a", "b"]}'
@@ -134,9 +142,9 @@ def parse_custom_headers(raw_headers: str) -> dict[str, str]:
         try:
             loaded = json.loads(text)
         except json.JSONDecodeError as exc:
-            raise ValueError(f"OMS_CUSTOM_HEADERS contains invalid JSON: {exc}") from exc
+            raise ValueError(f"{env_name} contains invalid JSON: {exc}") from exc
         if not isinstance(loaded, dict):
-            raise ValueError("OMS_CUSTOM_HEADERS JSON must be an object mapping header names to values.")
+            raise ValueError(f"{env_name} JSON must be an object mapping header names to values.")
         entries = list(loaded.items())
     else:
         entries = []
@@ -152,14 +160,16 @@ def parse_custom_headers(raw_headers: str) -> dict[str, str]:
                 k, v = item[:colon_idx], item[colon_idx + 1 :]
             else:
                 raise ValueError(
-                    f"Invalid OMS_CUSTOM_HEADERS entry {item!r}. Expected JSON object or 'Header=Value' pairs."
+                    f"Invalid {env_name} entry {item!r}. Expected JSON object or 'Header=Value' pairs."
                 )
             entries.append((k, v))
 
     for raw_key, raw_val in entries:
         if not isinstance(raw_key, str):
             raise ValueError("Custom HTTP header keys must be strings.")
-        name, value = _normalize_header_pair(raw_key, raw_val)
+        name, value = _normalize_header_pair(
+            raw_key, raw_val, allow_authorization=allow_authorization
+        )
         if not value:
             continue
         lower_name = name.lower()
@@ -174,6 +184,7 @@ def parse_custom_headers(raw_headers: str) -> dict[str, str]:
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
     _parsed_custom_headers: dict[str, str] = PrivateAttr(default_factory=dict)
+    _parsed_otel_headers: dict[str, str] = PrivateAttr(default_factory=dict)
 
     # Runtime Environment
     APP_ENV: str = "production"
@@ -240,10 +251,21 @@ class Settings(BaseSettings):
     SCHEDULER_BUSINESS_PROFILE_CODE: str = "ecom_food"
     SCHEDULER_CONCURRENCY: int = 5
 
+    # OpenTelemetry Distributed Tracing & Structured Log Correlation
+    OTEL_ENABLED: bool = False
+    OTEL_SERVICE_NAME: str = "phedron-backend"
+    OTEL_EXPORTER_OTLP_ENDPOINT: str = ""
+    OTEL_EXPORTER_OTLP_HEADERS: str = Field(default="", repr=False)
+    OTEL_EXPORTER_OTLP_HEADERS_FILE: str = ""
+    OTEL_SAMPLE_RATE: float = Field(default=1.0, ge=0.0, le=1.0)
+    OTEL_LOG_CORRELATION: bool = True
+    OTEL_MAX_INGEST_BYTES: int = Field(default=262144, ge=4096, le=2097152)
+    OTEL_MAX_INGEST_SPANS: int = Field(default=200, ge=1, le=1000)
+
     # HTTP / CORS
     CORS_ORIGINS: str = "https://localhost:8080,http://localhost:8080"
 
-    @field_validator("OMS_API_BASE_URL", "KEYCLOAK_URL", mode="before")
+    @field_validator("OMS_API_BASE_URL", "KEYCLOAK_URL", "OTEL_EXPORTER_OTLP_ENDPOINT", mode="before")
     @classmethod
     def strip_trailing_slash(cls, value: str) -> str:
         return value.rstrip("/") if isinstance(value, str) else value
@@ -256,6 +278,15 @@ class Settings(BaseSettings):
                 "TLS_SKIP_ISSUER_VALIDATION=true is only permitted in test/staging environments "
                 f"(received APP_ENV={self.APP_ENV!r})."
             )
+        for origin in self.cors_origin_list:
+            if origin == "*" or "*" in origin:
+                raise ValueError(
+                    "CORS_ORIGINS must not contain wildcard '*' when authenticated credentials are enabled."
+                )
+            if not origin.startswith(("https://", "http://", "capacitor://")):
+                raise ValueError(
+                    f"Invalid CORS origin {origin!r}. Origins must start with https://, http://, or capacitor://."
+                )
         self.OMS_CLIENT_SECRET = resolve_secret_value(
             name="OMS_CLIENT_SECRET",
             current_value=self.OMS_CLIENT_SECRET,
@@ -270,6 +301,18 @@ class Settings(BaseSettings):
             required=False,
         )
         self._parsed_custom_headers = parse_custom_headers(raw_custom_headers)
+        raw_otel_headers = _read_secret_or_config_file(
+            name="OTEL_EXPORTER_OTLP_HEADERS",
+            current_value=self.OTEL_EXPORTER_OTLP_HEADERS,
+            file_path=self.OTEL_EXPORTER_OTLP_HEADERS_FILE,
+            secrets_dir=self.SECRETS_DIR,
+            required=False,
+        )
+        self._parsed_otel_headers = parse_custom_headers(
+            raw_otel_headers,
+            env_name="OTEL_EXPORTER_OTLP_HEADERS",
+            allow_authorization=True,
+        )
         return self
 
     @property
@@ -278,7 +321,14 @@ class Settings(BaseSettings):
 
     @property
     def cors_origin_list(self) -> list[str]:
-        return [origin.strip() for origin in self.CORS_ORIGINS.split(",") if origin.strip()]
+        origins: list[str] = []
+        seen: set[str] = set()
+        for raw in self.CORS_ORIGINS.split(","):
+            cleaned = raw.strip().rstrip("/")
+            if cleaned and cleaned not in seen:
+                seen.add(cleaned)
+                origins.append(cleaned)
+        return origins
 
     @property
     def keycloak_issuer(self) -> str:
@@ -295,6 +345,21 @@ class Settings(BaseSettings):
     @property
     def oms_custom_headers(self) -> dict[str, str]:
         return dict(self._parsed_custom_headers)
+
+    @property
+    def otel_exporter_headers(self) -> dict[str, str]:
+        return dict(self._parsed_otel_headers)
+
+    @property
+    def otel_traces_endpoint(self) -> str:
+        base = self.OTEL_EXPORTER_OTLP_ENDPOINT.strip().rstrip("/")
+        if not base:
+            return ""
+        return base if base.endswith("/v1/traces") else f"{base}/v1/traces"
+
+    @property
+    def is_otel_active(self) -> bool:
+        return bool(self.OTEL_ENABLED or self.OTEL_EXPORTER_OTLP_ENDPOINT.strip())
 
 
 @lru_cache

@@ -211,6 +211,12 @@ export function clearAuthSession(): void {
   sessionStorage.removeItem(EPHEMERAL_PKCE_KEYS.offlineFallbackDone);
 }
 
+export function getCurrentAccessToken(): string | null {
+  if (!memorySession) return null;
+  if (Date.now() >= memorySession.expiresAt - 5_000) return null;
+  return memorySession.accessToken;
+}
+
 export function getTransientSessionSnapshot(): {
   user: AuthUser | null;
   permissions: TransientPermissions | null;
