@@ -163,6 +163,8 @@ const enUS = {
   'om.defaultVal': 'Default: {val}',
   'om.existingCustomerRate': 'Existing Customer Usage Rate',
   'om.reusedVsFaker': '{reused}% reused / {faker}% Faker new',
+  'om.existingCustomerGuardrail':
+    'If fewer matching customers exist in the database, all available ones are reused once and the rest are newly generated automatically.',
   'om.deliveryMode': 'Delivery Mode',
   'om.modeFast': 'Fast (0s)',
   'om.modeNormal': 'Normal (2–12s)',
@@ -609,6 +611,8 @@ const esES: TranslationDict = {
   'om.defaultVal': 'Predeterminado: {val}',
   'om.existingCustomerRate': 'Tasa de clientes existentes',
   'om.reusedVsFaker': '{reused}% reutilizados / {faker}% nuevos Faker',
+  'om.existingCustomerGuardrail':
+    'Si hay menos clientes coincidentes en la base de datos, se reutilizan todos los disponibles una vez y el resto se genera automáticamente.',
   'om.deliveryMode': 'Modo de entrega',
   'om.modeFast': 'Rápido (0s)',
   'om.modeNormal': 'Normal (2–12s)',
@@ -1045,6 +1049,8 @@ const deAT: TranslationDict = {
   'om.defaultVal': 'Standard: {val}',
   'om.existingCustomerRate': 'Anteil bestehender Kunden',
   'om.reusedVsFaker': '{reused}% wiederverwendet / {faker}% neu via Faker',
+  'om.existingCustomerGuardrail':
+    'Sind weniger passende Kunden in der Datenbank vorhanden, werden alle verfügbaren einmalig verwendet und der Rest automatisch neu erstellt.',
   'om.deliveryMode': 'Liefermodus',
   'om.modeFast': 'Schnell (0s)',
   'om.modeNormal': 'Normal (2–12s)',
@@ -1477,6 +1483,8 @@ const jaJP: TranslationDict = {
   'om.defaultVal': '既定値: {val}',
   'om.existingCustomerRate': '既存顧客の利用率',
   'om.reusedVsFaker': '再利用 {reused}% / Faker 新規 {faker}%',
+  'om.existingCustomerGuardrail':
+    'データベース内の一致する顧客数が不足している場合、利用可能な全顧客を1回ずつ再利用し、残りは自動的に新規生成されます。',
   'om.deliveryMode': '配送ペースモード',
   'om.modeFast': '高速 (0秒)',
   'om.modeNormal': '標準 (2–12秒)',
@@ -1906,6 +1914,8 @@ const heIL: TranslationDict = {
   'om.defaultVal': 'ברירת מחדל: {val}',
   'om.existingCustomerRate': 'שיעור שימוש בלקוחות קיימים',
   'om.reusedVsFaker': '{reused}% קיימים / {faker}% חדשים (Faker)',
+  'om.existingCustomerGuardrail':
+    'אם יש פחות לקוחות תואמים במסד הנתונים, המערכת עושה שימוש בכל הלקוחות הזמינים פעם אחת ומשלימה את השאר ביצירה אוטומטית של לקוחות חדשים.',
   'om.deliveryMode': 'מצב משלוח',
   'om.modeFast': 'מהיר (0 שנ׳)',
   'om.modeNormal': 'רגיל (2–12 שנ׳)',

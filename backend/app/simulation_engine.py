@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from typing import Any
 from uuid import UUID
 from .config import Settings
-from .customer_service import select_or_create_customer
+from .customer_service import build_existing_customer_pool, create_new_customer
 from .grpc_db_client import DBGrpcClient
 from .models import (
     AreaProfileData,
@@ -336,15 +336,64 @@ class SimulationManager:
     ) -> None:
         semaphore = asyncio.Semaphore(state.concurrency)
 
-        async def bounded_shopper(shopper_idx: int) -> None:
-            async with semaphore:
-                if state.cancelled:
-                    return
-                await self._run_virtual_shopper(
-                    shopper_idx, state, profile, business_profile, articles
-                )
-
         try:
+            existing_pool = await build_existing_customer_pool(
+                self._db_client,
+                profile,
+                state.target_orders,
+                state.existing_customer_ratio,
+            )
+            if existing_pool.shortfall > 0:
+                requested_pct = int(round(state.existing_customer_ratio * 100))
+                new_customers_planned = state.target_orders - existing_pool.available_existing
+                if existing_pool.available_existing == 0:
+                    detail = (
+                        f"Requested {existing_pool.desired_existing} existing customers "
+                        f"({requested_pct}% of {state.target_orders} orders), but 0 eligible "
+                        f"customers were found in the database. Fulfilling all "
+                        f"{new_customers_planned} orders with newly generated customers."
+                    )
+                else:
+                    detail = (
+                        f"Requested {existing_pool.desired_existing} existing customers "
+                        f"({requested_pct}% of {state.target_orders} orders), but only "
+                        f"{existing_pool.available_existing} eligible customers are available "
+                        f"in the database. Using all {existing_pool.available_existing} "
+                        f"available customers and fulfilling the remaining "
+                        f"{new_customers_planned} orders with newly generated customers."
+                    )
+                async with self._state_lock:
+                    state.append_event(
+                        shopper_id=0,
+                        customer_no="-",
+                        reservation_no=None,
+                        action="CUSTOMER_POOL_GUARDRAIL",
+                        reason="OK",
+                        detail=detail,
+                    )
+                await self._persist_progress(state)
+
+            assigned_existing: dict[int, CustomerData] = {}
+            if existing_pool.customers:
+                chosen_slots = random.sample(
+                    range(1, state.target_orders + 1),
+                    k=len(existing_pool.customers),
+                )
+                assigned_existing = dict(zip(chosen_slots, existing_pool.customers))
+
+            async def bounded_shopper(shopper_idx: int) -> None:
+                async with semaphore:
+                    if state.cancelled:
+                        return
+                    await self._run_virtual_shopper(
+                        shopper_idx,
+                        state,
+                        profile,
+                        business_profile,
+                        articles,
+                        preselected_existing=assigned_existing.get(shopper_idx),
+                    )
+
             shoppers = [bounded_shopper(idx + 1) for idx in range(state.target_orders)]
             await asyncio.gather(*shoppers)
             state.status = "cancelled" if state.cancelled else "completed"
@@ -397,18 +446,23 @@ class SimulationManager:
         profile: AreaProfileData,
         business_profile: BusinessProfileData,
         articles: list[ArticleData],
+        preselected_existing: CustomerData | None = None,
     ) -> None:
         channel_type = (
             business_profile.profile_type.channel_type
             if business_profile.profile_type is not None
             else None
         )
-        customer, reused = await select_or_create_customer(
-            self._db_client,
-            profile,
-            state.existing_customer_ratio,
-            channel_type=channel_type,
-        )
+        if preselected_existing is not None:
+            customer = preselected_existing
+            reused = True
+        else:
+            customer = await create_new_customer(
+                self._db_client,
+                profile,
+                channel_type=channel_type,
+            )
+            reused = False
 
         async with self._state_lock:
             if reused:

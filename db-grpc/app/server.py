@@ -541,8 +541,14 @@ class PhedronDatabaseServicer(phedron_db_pb2_grpc.PhedronDatabaseServiceServicer
         return _to_customer_msg(row, addr_map.get(int(row["id"]), []))
 
     async def PickEligibleCustomers(self, request, context):
-        limit = max(1, min(100, request.limit or 25))
-        allowed_cities = list(request.allowed_cities or [])
+        limit = max(1, min(10000, request.limit or 25))
+        allowed_cities = [
+            city.strip().lower()
+            for city in (request.allowed_cities or [])
+            if city and city.strip()
+        ]
+        if not allowed_cities:
+            return phedron_db_pb2.ListCustomersResponse(customers=[])
         async with self._pool.acquire() as conn:
             rows = await conn.fetch(
                 """
@@ -552,8 +558,8 @@ class PhedronDatabaseServicer(phedron_db_pb2_grpc.PhedronDatabaseServiceServicer
                       SELECT 1
                       FROM customer_addresses a
                       WHERE a.customer_id = c.id
-                        AND UPPER(a.country) = UPPER($2)
-                        AND a.place_name = ANY($3::text[])
+                        AND UPPER(TRIM(a.country)) = UPPER(TRIM($2))
+                        AND LOWER(TRIM(a.place_name)) = ANY($3::text[])
                   )
                 ORDER BY RANDOM()
                 LIMIT $4

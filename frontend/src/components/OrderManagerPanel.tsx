@@ -1319,6 +1319,9 @@ export const OrderManagerPanel: React.FC<OrderManagerPanelProps> = ({
               disabled={isRunning}
               className="w-full accent-cyan-600 dark:accent-cyan-400"
             />
+            <p className="text-[11px] leading-relaxed text-slate-500 dark:text-slate-400">
+              {t('om.existingCustomerGuardrail')}
+            </p>
           </div>
 
           <div className="space-y-1.5">

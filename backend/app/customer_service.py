@@ -2,6 +2,7 @@ import random
 import re
 import unicodedata
 import uuid
+from dataclasses import dataclass, field
 from faker import Faker
 from .grpc_db_client import DBGrpcClient
 from .models import (
@@ -90,43 +91,102 @@ def _address_matches_region(
     return postal_code_matches_patterns(addr.postal_code, city_patterns)
 
 
-async def select_or_create_customer(
-    db_client: DBGrpcClient,
+@dataclass(slots=True)
+class ExistingCustomerPool:
+    desired_existing: int
+    customers: list[CustomerData] = field(default_factory=list)
+
+    @property
+    def available_existing(self) -> int:
+        return len(self.customers)
+
+    @property
+    def shortfall(self) -> int:
+        return max(0, self.desired_existing - len(self.customers))
+
+
+def _region_matching_context(
     profile: AreaProfileData,
-    existing_customer_ratio: float,
-    channel_type: str | None = None,
-) -> tuple[CustomerData, bool]:
-    """
-    Returns (CustomerData, was_reused).
-    Enforces strict core-region containment: both reused and newly generated customers
-    strictly belong to one of the region profile's AllowedCity entries and that city's
-    specific postal_code_patterns. All PostgreSQL lookups and inserts run over internal gRPC.
-    """
+) -> tuple[list[AllowedCityData], list[str], dict[str, list[str]]]:
     city_entries = _resolved_city_entries(profile)
-    allowed_city_names = [c.name for c in city_entries]
     fallback_patterns = list(profile.postal_code_patterns or [])
     city_pattern_map = {
         c.name.strip().lower(): (list(c.postal_code_patterns) or fallback_patterns)
         for c in city_entries
     }
-    reuse_requested = random.random() < existing_customer_ratio
+    return city_entries, fallback_patterns, city_pattern_map
 
-    if reuse_requested:
-        candidates = await db_client.pick_eligible_customers(
-            area_profile_id=profile.id,
-            country_code=profile.country_code,
-            allowed_cities=allowed_city_names,
-            limit=25,
-        )
-        for candidate in candidates:
-            if any(
-                _address_matches_region(
-                    addr, profile.country_code, city_pattern_map, fallback_patterns
-                )
-                for addr in candidate.customer_addresses
-            ):
-                return candidate, True
 
+def filter_eligible_customers(
+    candidates: list[CustomerData],
+    profile: AreaProfileData,
+) -> list[CustomerData]:
+    """
+    Filters candidates strictly to the region profile's AllowedCity + postal patterns
+    and deduplicates by customer_no while preserving candidate order.
+    """
+    _, fallback_patterns, city_pattern_map = _region_matching_context(profile)
+    seen: set[str] = set()
+    eligible: list[CustomerData] = []
+    for candidate in candidates:
+        if candidate.customer_no in seen:
+            continue
+        if any(
+            _address_matches_region(
+                addr, profile.country_code, city_pattern_map, fallback_patterns
+            )
+            for addr in candidate.customer_addresses
+        ):
+            seen.add(candidate.customer_no)
+            eligible.append(candidate)
+    return eligible
+
+
+async def build_existing_customer_pool(
+    db_client: DBGrpcClient,
+    profile: AreaProfileData,
+    target_orders: int,
+    existing_customer_ratio: float,
+) -> ExistingCustomerPool:
+    """
+    Snapshots unique eligible existing customers already stored in the database
+    for a simulation run. If fewer eligible customers exist than requested by
+    existing_customer_ratio (including 0 on a fresh database), returns all
+    available eligible customers so the simulation engine can fulfill the rest
+    with newly generated customers without interruption.
+    """
+    safe_target = max(0, int(target_orders))
+    clamped_ratio = min(1.0, max(0.0, float(existing_customer_ratio)))
+    desired_existing = min(safe_target, max(0, int(round(safe_target * clamped_ratio))))
+    if desired_existing == 0:
+        return ExistingCustomerPool(desired_existing=0, customers=[])
+
+    city_entries, _, _ = _region_matching_context(profile)
+    allowed_city_names = [c.name.strip() for c in city_entries if c.name and c.name.strip()]
+    if not allowed_city_names:
+        return ExistingCustomerPool(desired_existing=desired_existing, customers=[])
+
+    # Over-fetch slightly so postal-pattern filtering still fills desired_existing when available.
+    fetch_limit = min(10000, desired_existing + max(25, desired_existing // 4))
+    candidates = await db_client.pick_eligible_customers(
+        area_profile_id=profile.id,
+        country_code=profile.country_code,
+        allowed_cities=allowed_city_names,
+        limit=fetch_limit,
+    )
+    eligible = filter_eligible_customers(candidates, profile)
+    return ExistingCustomerPool(
+        desired_existing=desired_existing,
+        customers=eligible[:desired_existing],
+    )
+
+
+async def create_new_customer(
+    db_client: DBGrpcClient,
+    profile: AreaProfileData,
+    channel_type: str | None = None,
+) -> CustomerData:
+    city_entries, fallback_patterns, _ = _region_matching_context(profile)
     faker = Faker(profile.locale)
     first_name = faker.first_name()[:100]
     last_name = faker.last_name()[:100]
@@ -168,7 +228,7 @@ async def select_or_create_customer(
     email = (
         f"{_ascii_slug(first_name)}.{_ascii_slug(last_name)}.{uuid.uuid4().hex[:4]}@{faker.free_email_domain()}"
     )
-    customer = await db_client.create_customer(
+    return await db_client.create_customer(
         customer_no=customer_no,
         customer_type=customer_type,
         customer_classification=classification,
@@ -177,5 +237,39 @@ async def select_or_create_customer(
         area_profile_id=profile.id,
         email=email[:256],
         phone=faker.phone_number()[:64],
+    )
+
+
+async def select_or_create_customer(
+    db_client: DBGrpcClient,
+    profile: AreaProfileData,
+    existing_customer_ratio: float,
+    channel_type: str | None = None,
+) -> tuple[CustomerData, bool]:
+    """
+    Returns (CustomerData, was_reused).
+    Enforces strict core-region containment: both reused and newly generated customers
+    strictly belong to one of the region profile's AllowedCity entries and that city's
+    specific postal_code_patterns. All PostgreSQL lookups and inserts run over internal gRPC.
+    """
+    city_entries, _, _ = _region_matching_context(profile)
+    allowed_city_names = [c.name.strip() for c in city_entries if c.name and c.name.strip()]
+    reuse_requested = random.random() < existing_customer_ratio
+
+    if reuse_requested and allowed_city_names:
+        candidates = await db_client.pick_eligible_customers(
+            area_profile_id=profile.id,
+            country_code=profile.country_code,
+            allowed_cities=allowed_city_names,
+            limit=25,
+        )
+        eligible = filter_eligible_customers(candidates, profile)
+        if eligible:
+            return eligible[0], True
+
+    customer = await create_new_customer(
+        db_client=db_client,
+        profile=profile,
+        channel_type=channel_type,
     )
     return customer, False
