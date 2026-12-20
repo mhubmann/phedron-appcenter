@@ -186,8 +186,10 @@ class Settings(BaseSettings):
     _parsed_custom_headers: dict[str, str] = PrivateAttr(default_factory=dict)
     _parsed_otel_headers: dict[str, str] = PrivateAttr(default_factory=dict)
 
-    # Runtime Environment
+    # Runtime Environment & Structured NDJSON Logging (independent of OpenTelemetry)
     APP_ENV: str = "production"
+    SERVICE_NAME: str = ""
+    LOG_LEVEL: str = "INFO"
     SECRETS_DIR: str = "/run/secrets"
 
     # Server & Outbound TLS Policy
@@ -195,6 +197,7 @@ class Settings(BaseSettings):
     TLS_CERT_FILE: str = "/etc/phedron/certs/tls.crt"
     TLS_KEY_FILE: str = "/etc/phedron/certs/tls.key"
     TLS_CA_FILE: str = ""
+    TLS_REQUIRE_CLIENT_CERT: bool = False
     TLS_EXTRA_CA_BUNDLE: str = ""
     TLS_ALLOW_TLS12: bool = False
     TLS_SKIP_ISSUER_VALIDATION: bool = False
@@ -202,11 +205,40 @@ class Settings(BaseSettings):
     BACKEND_HOST: str = "0.0.0.0"
     BACKEND_PORT: int = 8443
 
-    # Internal gRPC PostgreSQL Gateway
+    # Reverse Proxy / Load Balancer Real Client IP Policy
+    # Empty TRUSTED_PROXY_CIDRS = direct exposure (ignore X-Forwarded-For / CF-Connecting-IP).
+    TRUSTED_PROXY_CIDRS: str = ""
+    REAL_IP_HEADERS: str = "CF-Connecting-IP,X-Forwarded-For"
+
+    # Internal gRPC PostgreSQL Gateway (supports mTLS when client cert/key are provided)
     DB_GRPC_TARGET: str = "db-grpc:50051"
     DB_GRPC_TLS_ENABLED: bool = False
     DB_GRPC_TLS_CA_FILE: str = ""
+    DB_GRPC_TLS_CLIENT_CERT_FILE: str = ""
+    DB_GRPC_TLS_CLIENT_KEY_FILE: str = ""
     DB_GRPC_TIMEOUT_SECONDS: float = 10.0
+
+    # CrowdSec Local API (LAPI) Wrapper (FAIL-OPEN background /v1/decisions/stream sync)
+    CROWDSEC_ENABLED: bool = False
+    CROWDSEC_LAPI_URL: str = ""
+    CROWDSEC_LAPI_CERT_FILE: str = ""
+    CROWDSEC_LAPI_KEY_FILE: str = ""
+    CROWDSEC_LAPI_CA_FILE: str = ""
+    CROWDSEC_LAPI_API_KEY: str = Field(default="", repr=False)
+    CROWDSEC_LAPI_API_KEY_FILE: str = ""
+    CROWDSEC_STREAM_INTERVAL_SECONDS: float = Field(default=10.0, ge=2.0, le=300.0)
+    CROWDSEC_TIMEOUT_SECONDS: float = Field(default=2.0, ge=0.2, le=15.0)
+    CROWDSEC_ENFORCE_IP_BANS: bool = False
+
+    # Structured Security Logging (App -> CrowdSec Engine)
+    SECURITY_LOG_FILE: str = ""
+    SECURITY_ENUM_THRESHOLD: int = Field(default=10, ge=2, le=1000)
+    SECURITY_ENUM_WINDOW_SECONDS: int = Field(default=60, ge=10, le=3600)
+
+    # Optional Google Play Integrity Attestation Hook
+    PLAY_INTEGRITY_ENABLED: bool = False
+    PLAY_INTEGRITY_HEADER: str = "X-Play-Integrity-Token"
+    PLAY_INTEGRITY_VERIFY_URL: str = ""
 
     # Keycloak OIDC & OAuth2 Authorization
     KEYCLOAK_URL: str
@@ -265,7 +297,14 @@ class Settings(BaseSettings):
     # HTTP / CORS
     CORS_ORIGINS: str = "https://localhost:8080,http://localhost:8080"
 
-    @field_validator("OMS_API_BASE_URL", "KEYCLOAK_URL", "OTEL_EXPORTER_OTLP_ENDPOINT", mode="before")
+    @field_validator(
+        "OMS_API_BASE_URL",
+        "KEYCLOAK_URL",
+        "OTEL_EXPORTER_OTLP_ENDPOINT",
+        "CROWDSEC_LAPI_URL",
+        "PLAY_INTEGRITY_VERIFY_URL",
+        mode="before",
+    )
     @classmethod
     def strip_trailing_slash(cls, value: str) -> str:
         return value.rstrip("/") if isinstance(value, str) else value
@@ -313,6 +352,29 @@ class Settings(BaseSettings):
             env_name="OTEL_EXPORTER_OTLP_HEADERS",
             allow_authorization=True,
         )
+        self.CROWDSEC_LAPI_API_KEY = _read_secret_or_config_file(
+            name="CROWDSEC_LAPI_API_KEY",
+            current_value=self.CROWDSEC_LAPI_API_KEY,
+            file_path=self.CROWDSEC_LAPI_API_KEY_FILE,
+            secrets_dir=self.SECRETS_DIR,
+            required=False,
+        )
+        if self.TLS_REQUIRE_CLIENT_CERT and not self.TLS_CA_FILE.strip():
+            raise ValueError(
+                "TLS_REQUIRE_CLIENT_CERT=true requires TLS_CA_FILE to verify client certificates."
+            )
+        lapi_url = self.CROWDSEC_LAPI_URL.strip()
+        if lapi_url and not lapi_url.startswith(("https://", "http://")):
+            raise ValueError("CROWDSEC_LAPI_URL must start with https:// or http://.")
+        integrity_url = self.PLAY_INTEGRITY_VERIFY_URL.strip()
+        if integrity_url and not integrity_url.startswith(("https://", "http://")):
+            raise ValueError("PLAY_INTEGRITY_VERIFY_URL must start with https:// or http://.")
+        # Validate TRUSTED_PROXY_CIDRS syntax eagerly on boot
+        import ipaddress
+        for raw_cidr in self.TRUSTED_PROXY_CIDRS.split(","):
+            cidr = raw_cidr.strip()
+            if cidr:
+                ipaddress.ip_network(cidr, strict=False)
         return self
 
     @property
@@ -360,6 +422,14 @@ class Settings(BaseSettings):
     @property
     def is_otel_active(self) -> bool:
         return bool(self.OTEL_ENABLED or self.OTEL_EXPORTER_OTLP_ENDPOINT.strip())
+
+    @property
+    def effective_service_name(self) -> str:
+        return (
+            self.SERVICE_NAME.strip()
+            or self.OTEL_SERVICE_NAME.strip()
+            or "phedron-backend"
+        )
 
 
 @lru_cache

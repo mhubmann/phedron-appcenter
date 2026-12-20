@@ -1,5 +1,6 @@
 import asyncio
 import json
+import logging
 import re
 import signal
 from datetime import datetime, timedelta, timezone
@@ -9,6 +10,7 @@ import asyncpg
 import grpc
 from grpc_health.v1 import health, health_pb2, health_pb2_grpc
 from .config import Settings, get_settings
+from .logging_config import configure_ndjson_logging
 from .generated import (
     business_profile_pb2,
     phedron_db_pb2,
@@ -19,6 +21,8 @@ from .generated import (
 from .profile_sync import ProfileSyncManager, RegionProfileConfig, load_articles_ingest
 
 DB_INIT_CONFIRMATION_KEYWORD = "REINIT-DATABASE"
+
+logger = logging.getLogger("phedron.db_grpc.server")
 
 
 _CUSTOMER_NO_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
@@ -1252,15 +1256,20 @@ def _build_server_credentials(settings: Settings) -> grpc.ServerCredentials:
     cert = Path(settings.DB_GRPC_TLS_CERT_FILE).read_bytes()
     key = Path(settings.DB_GRPC_TLS_KEY_FILE).read_bytes()
     root_ca = Path(settings.DB_GRPC_TLS_CA_FILE).read_bytes() if settings.DB_GRPC_TLS_CA_FILE else None
+    if settings.DB_GRPC_TLS_REQUIRE_CLIENT_AUTH and not root_ca:
+        raise ValueError(
+            "DB_GRPC_TLS_REQUIRE_CLIENT_AUTH=true requires DB_GRPC_TLS_CA_FILE to verify client certificates."
+        )
     return grpc.ssl_server_credentials(
         [(key, cert)],
         root_certificates=root_ca,
-        require_client_auth=False,
+        require_client_auth=settings.DB_GRPC_TLS_REQUIRE_CLIENT_AUTH,
     )
 
 
 async def serve() -> None:
     settings = get_settings()
+    configure_ndjson_logging(settings.effective_service_name, settings.LOG_LEVEL)
     from .telemetry import init_telemetry, shutdown_telemetry
 
     init_telemetry(settings)
@@ -1301,6 +1310,12 @@ async def serve() -> None:
         server.add_insecure_port(listen_addr)
 
     await server.start()
+    logger.info(
+        "db-grpc server listening (address=%s, tls_enabled=%s, log_level=%s)",
+        listen_addr,
+        settings.DB_GRPC_TLS_ENABLED,
+        settings.LOG_LEVEL,
+    )
 
     stop_event = asyncio.Event()
     loop = asyncio.get_running_loop()
@@ -1308,6 +1323,7 @@ async def serve() -> None:
         loop.add_signal_handler(sig, stop_event.set)
 
     await stop_event.wait()
+    logger.info("db-grpc server shutting down gracefully")
     await server.stop(grace=5.0)
     await pool.close()
     shutdown_telemetry()

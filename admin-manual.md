@@ -410,5 +410,77 @@ Customize upstream export (Tempo, Jaeger, or SaaS OTLP/HTTP) in `otel/otel-colle
 - **Approved Icon Sources (Commercial-Use Safe):** All UI icons are bundled locally from a small set of packaged sources so the UX stays visually uniform and reliable offline: `lucide-react` (**ISC License**) for standard UI controls, and **SVG Repo — Modern UI Icons** by Templarian (**Public Domain / PD License**) for specialized infrastructure glyphs (registered in `frontend/src/assets/icons/README.md`). Icons are never hotlinked at runtime.
 - **Server Disconnected State:** When the browser goes offline or backend/service requests fail with a network error or gateway outage (`502`/`503`/`504`), the PWA displays a localized **Server Disconnected** notice accompanied by the locally bundled SVG Repo `#370383` (`network-server-disconnect`) icon, automatically re-probes `GET /health` every 15 seconds while online, and offers a manual **Retry** button that refreshes workspace data on recovery.
 
+---
 
+## 11. Structured Container Logging (NDJSON)
 
+All application containers emit single-line **NDJSON** (one JSON object per line) to `stdout`/`stderr` **independently of OpenTelemetry** (`OTEL_ENABLED=false` and `OTEL_LOG_CORRELATION=false` still produce structured JSON logs).
+
+### Canonical Field Schema
+
+| Field | Format | Description |
+| :--- | :--- | :--- |
+| `timestamp` | RFC 3339 UTC (`YYYY-MM-DDTHH:MM:SS.sssZ` / `$time_iso8601`) | Event timestamp in UTC |
+| `level` | `DEBUG` \| `INFO` \| `WARNING` \| `ERROR` \| `CRITICAL` | Normalized severity |
+| `service` | String (e.g. `phedron-backend`, `phedron-db-grpc`, `phedron-frontend`) | Container service identifier (`SERVICE_NAME`) |
+| `message` | String | Human-readable single-line event message |
+
+Optional structured fields are included when relevant:
+- `logger` (Python logger name), `exception` / `stack` (JSON-escaped so every record stays strictly one line)
+- `http_method`, `http_path` (query strings stripped to avoid leaking tokens/PII), `http_status`, `remote_addr`, plus `bytes_sent`, `request_time_s`, `user_agent` on nginx
+- `trace_id`, `span_id` (attached automatically **only** when OpenTelemetry is enabled and a valid span is active)
+
+### Stream Routing
+
+- **`backend` & `db-grpc` (Python):** `DEBUG`/`INFO` → `stdout`; `WARNING`/`ERROR`/`CRITICAL` → `stderr`. Uvicorn startup, error, and access logs use the same NDJSON schema.
+- **`frontend` (nginx + entrypoint):** Entrypoint startup logs emit NDJSON to `stdout` (`INFO`) / `stderr` (`WARNING`+). nginx access logs use native `escape=json` NDJSON (`2xx`/`3xx` as `INFO` → `/dev/stdout`; `4xx` as `WARNING` and `5xx` as `ERROR` → `/dev/stderr`). Note: nginx's `error_log` directive does not natively support JSON templates and writes warnings/errors directly to `/dev/stderr`.
+- **`otel-collector` (optional profile):** Configured with `service.telemetry.logs.encoding: json`.
+- **`postgres` (PostgreSQL 16):** Writes UTC-timestamped logs directly to `stderr` (`log_timezone=UTC`, `log_line_prefix='%m [%p] %q%u@%d '`). Native PostgreSQL `jsonlog` requires `logging_collector=on` and writes `.json` files to `log_directory` rather than `stderr`, so file-based `jsonlog` should be enabled only when paired with a log-shipping agent tailing the log directory.
+
+### Configuration
+
+- `LOG_LEVEL` (default `INFO`) — controls `backend` and `db-grpc` log verbosity.
+- `BACKEND_SERVICE_NAME`, `DB_GRPC_SERVICE_NAME`, `FRONTEND_SERVICE_NAME` — override the emitted `service` field independently of OpenTelemetry.
+
+---
+
+## 12. Reverse Proxy, mTLS & CrowdSec App-Level Security Wrapper
+
+Phedron runs behind a reverse proxy or load balancer in production (and can also run directly exposed in small labs). Without altering Keycloak IdP internals, the backend provides an in-app **CrowdSec wrapper** and emits machine-readable security events for direct CrowdSec ingestion.
+
+### 1. Frontend & Capacitor Origin / Ban UX Protections
+- **Public PKCE Client:** Browser PWA and Capacitor Android wrapper use Authorization Code Flow + PKCE (`S256`) via system browser (`@capacitor/browser` Custom Tabs) with zero embedded `client_secret`.
+- **Strict Origins:** `CORS_ORIGINS` rejects wildcard `*` and explicitly allowlists your web origin alongside Capacitor origins (`https://localhost`, `capacitor://localhost`). Any `/api/*` request supplying an unapproved `Origin` header is rejected with HTTP `403` and emits `bad_origin`.
+- **Ban & Re-Auth UX:** `apiClient` intercepts HTTP `401` and security-block HTTP `403` (`X-Auth-Block-Reason: crowdsec_ban | bad_origin | integrity_failed`) responses globally, stops background polling immediately, displays a localized blocked or session-expired screen across all 5 locales, and uses a bounded `sessionStorage` redirect guard to prevent infinite OAuth redirect loops.
+
+### 2. Trusted Proxy Real Client IP & mTLS
+- **Real Client IP (`TRUSTED_PROXY_CIDRS`):** Leave empty when directly exposed (lab mode) so `X-Forwarded-For` and `CF-Connecting-IP` are ignored. Behind a reverse proxy/load balancer, configure the proxy CIDRs (e.g. `127.0.0.1/32,10.0.0.0/8,172.16.0.0/12`). The backend evaluates `CF-Connecting-IP` first, then walks `X-Forwarded-For` from **right to left** skipping trusted proxy hops so spoofed client headers are ignored.
+- **mTLS Transport Auth:**
+  - **Incoming backend TLS:** Set `TLS_REQUIRE_CLIENT_CERT=true` and `TLS_CA_FILE=<ca.crt>` to require client certificates from the reverse proxy or internal callers.
+  - **Internal `backend` → `db-grpc`:** Enable `DB_GRPC_TLS_ENABLED=true`, set `DB_GRPC_TLS_REQUIRE_CLIENT_AUTH=true` on `db-grpc`, and supply `DB_GRPC_TLS_CLIENT_CERT_FILE` / `DB_GRPC_TLS_CLIENT_KEY_FILE` on `backend`.
+  - **Backend → CrowdSec LAPI:** Provide `CROWDSEC_LAPI_CERT_FILE`, `CROWDSEC_LAPI_KEY_FILE`, and optionally `CROWDSEC_LAPI_CA_FILE` for mTLS (or `CROWDSEC_LAPI_API_KEY` / secret store fallback for labs).
+
+### 3. Fail-Open CrowdSec LAPI Stream Sync & Identity Bans
+- Enable with `CROWDSEC_ENABLED=true` and `CROWDSEC_LAPI_URL=https://crowdsec:8080`.
+- A background task polls `GET /v1/decisions/stream` (`startup=true` on connect, incremental thereafter) into a zero-latency in-memory cache (`user`/`sub`, `tenant`, `ip`, `range`).
+- **Fail-Open:** Strict HTTP timeout (`CROWDSEC_TIMEOUT_SECONDS`, default `2.0s`) ensures CrowdSec outages log a warning and retry with backoff without blocking legitimate operator traffic.
+- **Identity & Tenant Bans (CGNAT-Safe):** Right after validating the RS256 Keycloak JWT (`signature`, `iss`, `aud`/`azp`, `exp`, `sub`), the backend checks the local cache against `sub` and `tenant` claims (shielding Keycloak UserInfo from banned accounts) and immediately returns HTTP `403` with `X-Auth-Block-Reason: crowdsec_ban`. `CROWDSEC_ENFORCE_IP_BANS` defaults to `false` to avoid long IP bans across shared mobile CGNAT carriers.
+
+### 4. Structured Security Event Schema (`stdout` & optional `SECURITY_LOG_FILE`)
+Every security-relevant event (`auth_missing_token`, `invalid_jwt`, `auth_userinfo_rejected`, `permission_denied`, `crowdsec_identity_banned`, `crowdsec_tenant_banned`, `crowdsec_ip_banned`, `bad_origin`, `rate_limit_exceeded`, `id_enumeration_suspect`, `play_integrity_failed`) is emitted as a single-line JSON object:
+
+```json
+{"timestamp":"2026-12-21T00:00:00Z","source_ip":"203.0.113.10","user_id":"<keycloak_sub_or_null>","origin":"capacitor://localhost","event":"crowdsec_identity_banned","route":"POST /api/simulations/start","status":403,"service":"phedron-backend","level":"WARNING"}
+```
+
+Tokens, passwords, query strings, emails, and names are never logged. Configure CrowdSec to tail `SECURITY_LOG_FILE` (or container `stdout`) with a JSON acquisition block:
+
+```yaml
+filenames:
+  - /var/log/phedron/security.ndjson
+labels:
+  type: phedron_security
+```
+
+### 5. Optional Google Play Integrity Hook
+Set `PLAY_INTEGRITY_ENABLED=true` and `PLAY_INTEGRITY_VERIFY_URL=<internal-verifier-endpoint>` to verify `X-Play-Integrity-Token` on login/session check and high-risk mutations (`POST /api/simulations/start`, `POST /api/customers`, `/api/admin/*`). Failed or missing attestations emit `play_integrity_failed` at `ERROR` severity and return HTTP `403` (`X-Auth-Block-Reason: integrity_failed`). Note: Client-side Play Integrity SDK token minting requires configuring your Google Play Console Cloud project number inside the Android app wrapper.

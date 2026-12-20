@@ -308,7 +308,25 @@ class DBGrpcClient:
                 if self._settings.DB_GRPC_TLS_CA_FILE
                 else None
             )
-            creds = grpc.ssl_channel_credentials(root_certificates=ca_bytes)
+            client_cert_path = self._settings.DB_GRPC_TLS_CLIENT_CERT_FILE.strip()
+            client_key_path = self._settings.DB_GRPC_TLS_CLIENT_KEY_FILE.strip()
+            if client_cert_path or client_key_path:
+                if not (
+                    client_cert_path
+                    and client_key_path
+                    and Path(client_cert_path).is_file()
+                    and Path(client_key_path).is_file()
+                ):
+                    raise FileNotFoundError(
+                        "Both DB_GRPC_TLS_CLIENT_CERT_FILE and DB_GRPC_TLS_CLIENT_KEY_FILE must exist for gRPC mTLS."
+                    )
+                creds = grpc.ssl_channel_credentials(
+                    root_certificates=ca_bytes,
+                    private_key=Path(client_key_path).read_bytes(),
+                    certificate_chain=Path(client_cert_path).read_bytes(),
+                )
+            else:
+                creds = grpc.ssl_channel_credentials(root_certificates=ca_bytes)
             self._channel = grpc.aio.secure_channel(
                 self._settings.DB_GRPC_TARGET, creds, options=options
             )

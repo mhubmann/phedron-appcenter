@@ -19,6 +19,13 @@ const enUS = {
   'auth.errorPrefix': 'Authentication error: {error}',
   'auth.sessionTerminatedInactivity': 'Session terminated due to inactivity',
   'auth.sessionTerminatedExpired': 'Session expired',
+  'auth.accessBlockedTitle': 'Access blocked by security policy',
+  'auth.accessBlockedDesc':
+    'Your account or session has been temporarily blocked. Automatic retries have been stopped. Contact your administrator if you believe this is an error.',
+  'auth.accessBlockedOriginDesc':
+    'This request origin is not permitted by the server security policy. Open the app from an authorized domain or the official mobile wrapper.',
+  'auth.accessBlockedIntegrityDesc':
+    'App integrity verification failed. Please update to an official signed release from Google Play.',
   'auth.sessionTerminatedDesc':
     'All transient user data has been cleared and your Keycloak OAuth2 tokens were revoked.',
   'auth.permissionRequiredTitle': 'Order Manager Operator Permission Required',
@@ -504,6 +511,13 @@ const esES: TranslationDict = {
   'auth.errorPrefix': 'Error de autenticación: {error}',
   'auth.sessionTerminatedInactivity': 'Sesión finalizada por inactividad',
   'auth.sessionTerminatedExpired': 'Sesión caducada',
+  'auth.accessBlockedTitle': 'Acceso bloqueado por la política de seguridad',
+  'auth.accessBlockedDesc':
+    'Su cuenta o sesión ha sido bloqueada temporalmente. Se han detenido los reintentos automáticos. Póngase en contacto con su administrador si cree que se trata de un error.',
+  'auth.accessBlockedOriginDesc':
+    'El origen de esta solicitud no está permitido por la política de seguridad del servidor. Abra la aplicación desde un dominio autorizado o la app móvil oficial.',
+  'auth.accessBlockedIntegrityDesc':
+    'La verificación de integridad de la aplicación ha fallado. Actualice a una versión oficial firmada desde Google Play.',
   'auth.sessionTerminatedDesc':
     'Se han borrado todos los datos transitorios del usuario y se han revocado los tokens OAuth2 de Keycloak.',
   'auth.permissionRequiredTitle': 'Se requiere permiso de operador del Gestor de Pedidos',
@@ -975,6 +989,13 @@ const deAT: TranslationDict = {
   'auth.errorPrefix': 'Authentifizierungsfehler: {error}',
   'auth.sessionTerminatedInactivity': 'Sitzung wegen Inaktivität beendet',
   'auth.sessionTerminatedExpired': 'Sitzung abgelaufen',
+  'auth.accessBlockedTitle': 'Zugriff durch Sicherheitsrichtlinie blockiert',
+  'auth.accessBlockedDesc':
+    'Ihr Konto oder Ihre Sitzung wurde vorübergehend gesperrt. Automatische Wiederholungen wurden gestoppt. Kontaktieren Sie Ihren Administrator, falls dies ein Irrtum ist.',
+  'auth.accessBlockedOriginDesc':
+    'Diese Ursprungs-URL (Origin) ist laut Sicherheitsrichtlinie des Servers nicht zulässig. Öffnen Sie die App über eine autorisierte Domain oder den offiziellen Mobile-Wrapper.',
+  'auth.accessBlockedIntegrityDesc':
+    'Die App-Integritätsprüfung ist fehlgeschlagen. Bitte aktualisieren Sie auf eine offiziell signierte Version aus Google Play.',
   'auth.sessionTerminatedDesc':
     'Alle flüchtigen Benutzerdaten wurden gelöscht und Ihre Keycloak-OAuth2-Tokens widerrufen.',
   'auth.permissionRequiredTitle': 'Operator-Berechtigung für Auftragsmanager erforderlich',
@@ -1446,6 +1467,13 @@ const jaJP: TranslationDict = {
   'auth.errorPrefix': '認証エラー: {error}',
   'auth.sessionTerminatedInactivity': '無操作のためセッションが終了しました',
   'auth.sessionTerminatedExpired': 'セッションの有効期限が切れました',
+  'auth.accessBlockedTitle': 'セキュリティポリシーによりアクセスがブロックされました',
+  'auth.accessBlockedDesc':
+    'アカウントまたはセッションが一時的にブロックされました。自動リトライは停止されています。心当たりがない場合は管理者に連絡してください。',
+  'auth.accessBlockedOriginDesc':
+    'このリクエスト元 (Origin) はサーバーのセキュリティポリシーで許可されていません。正規のドメインまたは公式モバイルアプリから開いてください。',
+  'auth.accessBlockedIntegrityDesc':
+    'アプリの整合性検証に失敗しました。Google Play の公式署名版に更新してください。',
   'auth.sessionTerminatedDesc':
     '一時ユーザーデータはすべて消去され、Keycloak OAuth2 トークンは失効しました。',
   'auth.permissionRequiredTitle': '注文マネージャーのオペレーター権限が必要です',
@@ -1910,6 +1938,13 @@ const heIL: TranslationDict = {
   'auth.errorPrefix': 'שגיאת אימות: {error}',
   'auth.sessionTerminatedInactivity': 'החיבור נסגר עקב חוסר פעילות',
   'auth.sessionTerminatedExpired': 'תוקף החיבור פג',
+  'auth.accessBlockedTitle': 'הגישה נחסמה על ידי מדיניות האבטחה',
+  'auth.accessBlockedDesc':
+    'החשבון או החיבור שלך נחסמו זמנית. ניסיונות אוטומטיים הופסקו. פנה למנהל המערכת אם לדעתך מדובר בטעות.',
+  'auth.accessBlockedOriginDesc':
+    'מקור הבקשה (Origin) אינו מורשה לפי מדיניות האבטחה של השרת. פתח את האפליקציה מדומיין מורשה או מהאפליקציה הרשמית לנייד.',
+  'auth.accessBlockedIntegrityDesc':
+    'אימות תקינות האפליקציה נכשל. אנא עדכן לגרסה הרשמית והחתומה מ-Google Play.',
   'auth.sessionTerminatedDesc':
     'כל נתוני המשתמש הזמניים נוקו ואסימוני ה-OAuth2 של Keycloak בוטלו.',
   'auth.permissionRequiredTitle': 'נדרשת הרשאת מפעיל למנהל ההזמנות',

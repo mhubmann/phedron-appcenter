@@ -101,6 +101,12 @@ class RuntimeTLSManager:
 
         if self._settings.TLS_CA_FILE and Path(self._settings.TLS_CA_FILE).is_file():
             ctx.load_verify_locations(cafile=self._settings.TLS_CA_FILE)
+        if self._settings.TLS_REQUIRE_CLIENT_CERT:
+            if not self._settings.TLS_CA_FILE or not Path(self._settings.TLS_CA_FILE).is_file():
+                raise FileNotFoundError(
+                    f"TLS_REQUIRE_CLIENT_CERT=true requires an existing TLS_CA_FILE={self._settings.TLS_CA_FILE!r}."
+                )
+            ctx.verify_mode = ssl.CERT_REQUIRED
 
         return ctx
 

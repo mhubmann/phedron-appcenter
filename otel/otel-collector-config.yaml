@@ -30,6 +30,10 @@ exporters:
   #     Authorization: "Bearer ${env:OTEL_UPSTREAM_TOKEN}"
 
 service:
+  telemetry:
+    logs:
+      encoding: json
+      level: info
   pipelines:
     traces:
       receivers: [otlp]

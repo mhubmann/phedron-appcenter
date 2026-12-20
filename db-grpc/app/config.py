@@ -139,6 +139,8 @@ class Settings(BaseSettings):
     _parsed_otel_headers: dict[str, str] = PrivateAttr(default_factory=dict)
 
     APP_ENV: str = "production"
+    SERVICE_NAME: str = ""
+    LOG_LEVEL: str = "INFO"
     SECRETS_DIR: str = "/run/secrets"
 
     # PostgreSQL Connection Pool
@@ -154,6 +156,7 @@ class Settings(BaseSettings):
     DB_GRPC_TLS_CERT_FILE: str = "/etc/phedron/certs/tls.crt"
     DB_GRPC_TLS_KEY_FILE: str = "/etc/phedron/certs/tls.key"
     DB_GRPC_TLS_CA_FILE: str = ""
+    DB_GRPC_TLS_REQUIRE_CLIENT_AUTH: bool = False
 
     # JSON Region, Business Profile & Article Ingest Paths
     REGION_PROFILES_DIR: str = "/etc/phedron/config/regions"
@@ -210,6 +213,14 @@ class Settings(BaseSettings):
     @property
     def is_otel_active(self) -> bool:
         return self.OTEL_ENABLED
+
+    @property
+    def effective_service_name(self) -> str:
+        return (
+            self.SERVICE_NAME.strip()
+            or self.OTEL_SERVICE_NAME.strip()
+            or "phedron-db-grpc"
+        )
 
 
 @lru_cache

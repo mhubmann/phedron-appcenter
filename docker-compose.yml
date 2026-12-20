@@ -7,6 +7,12 @@ services:
       POSTGRES_USER: ${POSTGRES_USER:-oms_sim}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change_me_strong_password}
       POSTGRES_DB: ${POSTGRES_DB:-order_simulator}
+    command:
+      - postgres
+      - -c
+      - log_timezone=UTC
+      - -c
+      - log_line_prefix=%m [%p] %q%u@%d 
     volumes:
       - postgres_data:/var/lib/postgresql/data:Z
       - ./db/init.sql:/docker-entrypoint-initdb.d/init.sql:Z
@@ -33,6 +39,8 @@ services:
       - ${HOST_PROFILES_DIR:-./backend/config}:/etc/phedron/config:ro,Z
     environment:
       APP_ENV: ${APP_ENV:-production}
+      SERVICE_NAME: ${DB_GRPC_SERVICE_NAME:-phedron-db-grpc}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
       SECRETS_DIR: ${SECRETS_DIR:-/run/secrets}
       POSTGRES_DSN: ${POSTGRES_DSN:-}
       POSTGRES_DSN_FILE: ${POSTGRES_DSN_FILE:-}
@@ -44,6 +52,7 @@ services:
       DB_GRPC_TLS_CERT_FILE: ${TLS_CERT_FILE:-/etc/phedron/certs/tls.crt}
       DB_GRPC_TLS_KEY_FILE: ${TLS_KEY_FILE:-/etc/phedron/certs/tls.key}
       DB_GRPC_TLS_CA_FILE: ${DB_GRPC_TLS_CA_FILE:-}
+      DB_GRPC_TLS_REQUIRE_CLIENT_AUTH: ${DB_GRPC_TLS_REQUIRE_CLIENT_AUTH:-false}
       REGION_PROFILES_DIR: ${REGION_PROFILES_DIR:-/etc/phedron/config/regions}
       BUSINESS_PROFILES_DIR: ${BUSINESS_PROFILES_DIR:-/etc/phedron/config/businesses}
       ARTICLES_INGEST_FILE: ${ARTICLES_INGEST_FILE:-/etc/phedron/config/articles/articles.json}
@@ -83,21 +92,44 @@ services:
       - ${HOST_PROFILES_DIR:-./backend/config}:/etc/phedron/config:ro,Z
     environment:
       APP_ENV: ${APP_ENV:-production}
+      SERVICE_NAME: ${BACKEND_SERVICE_NAME:-phedron-backend}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
       SECRETS_DIR: ${SECRETS_DIR:-/run/secrets}
       TLS_ENABLED: ${TLS_ENABLED:-true}
       TLS_CERT_FILE: ${TLS_CERT_FILE:-/etc/phedron/certs/tls.crt}
       TLS_KEY_FILE: ${TLS_KEY_FILE:-/etc/phedron/certs/tls.key}
       TLS_CA_FILE: ${TLS_CA_FILE:-}
+      TLS_REQUIRE_CLIENT_CERT: ${TLS_REQUIRE_CLIENT_CERT:-false}
       TLS_EXTRA_CA_BUNDLE: ${TLS_EXTRA_CA_BUNDLE:-}
       TLS_ALLOW_TLS12: ${TLS_ALLOW_TLS12:-false}
       TLS_SKIP_ISSUER_VALIDATION: ${TLS_SKIP_ISSUER_VALIDATION:-false}
       TLS_RELOAD_INTERVAL_SECONDS: ${TLS_RELOAD_INTERVAL_SECONDS:-5.0}
+      TRUSTED_PROXY_CIDRS: ${TRUSTED_PROXY_CIDRS:-}
+      REAL_IP_HEADERS: ${REAL_IP_HEADERS:-CF-Connecting-IP,X-Forwarded-For}
       BACKEND_HOST: 0.0.0.0
       BACKEND_PORT: 8443
       DB_GRPC_TARGET: ${DB_GRPC_TARGET:-db-grpc:50051}
       DB_GRPC_TLS_ENABLED: ${DB_GRPC_TLS_ENABLED:-false}
       DB_GRPC_TLS_CA_FILE: ${DB_GRPC_TLS_CA_FILE:-}
+      DB_GRPC_TLS_CLIENT_CERT_FILE: ${DB_GRPC_TLS_CLIENT_CERT_FILE:-}
+      DB_GRPC_TLS_CLIENT_KEY_FILE: ${DB_GRPC_TLS_CLIENT_KEY_FILE:-}
       DB_GRPC_TIMEOUT_SECONDS: ${DB_GRPC_TIMEOUT_SECONDS:-10.0}
+      CROWDSEC_ENABLED: ${CROWDSEC_ENABLED:-false}
+      CROWDSEC_LAPI_URL: ${CROWDSEC_LAPI_URL:-}
+      CROWDSEC_LAPI_CERT_FILE: ${CROWDSEC_LAPI_CERT_FILE:-}
+      CROWDSEC_LAPI_KEY_FILE: ${CROWDSEC_LAPI_KEY_FILE:-}
+      CROWDSEC_LAPI_CA_FILE: ${CROWDSEC_LAPI_CA_FILE:-}
+      CROWDSEC_LAPI_API_KEY: ${CROWDSEC_LAPI_API_KEY:-}
+      CROWDSEC_LAPI_API_KEY_FILE: ${CROWDSEC_LAPI_API_KEY_FILE:-}
+      CROWDSEC_STREAM_INTERVAL_SECONDS: ${CROWDSEC_STREAM_INTERVAL_SECONDS:-10.0}
+      CROWDSEC_TIMEOUT_SECONDS: ${CROWDSEC_TIMEOUT_SECONDS:-2.0}
+      CROWDSEC_ENFORCE_IP_BANS: ${CROWDSEC_ENFORCE_IP_BANS:-false}
+      SECURITY_LOG_FILE: ${SECURITY_LOG_FILE:-}
+      SECURITY_ENUM_THRESHOLD: ${SECURITY_ENUM_THRESHOLD:-10}
+      SECURITY_ENUM_WINDOW_SECONDS: ${SECURITY_ENUM_WINDOW_SECONDS:-60}
+      PLAY_INTEGRITY_ENABLED: ${PLAY_INTEGRITY_ENABLED:-false}
+      PLAY_INTEGRITY_HEADER: ${PLAY_INTEGRITY_HEADER:-X-Play-Integrity-Token}
+      PLAY_INTEGRITY_VERIFY_URL: ${PLAY_INTEGRITY_VERIFY_URL:-}
       REGION_PROFILES_DIR: ${REGION_PROFILES_DIR:-/etc/phedron/config/regions}
       BUSINESS_PROFILES_DIR: ${BUSINESS_PROFILES_DIR:-/etc/phedron/config/businesses}
       ARTICLES_INGEST_FILE: ${ARTICLES_INGEST_FILE:-/etc/phedron/config/articles/articles.json}
@@ -131,7 +163,7 @@ services:
       SCHEDULER_AREA_PROFILE_ID: ${SCHEDULER_AREA_PROFILE_ID:-1}
       SCHEDULER_BUSINESS_PROFILE_CODE: ${SCHEDULER_BUSINESS_PROFILE_CODE:-ecom_food}
       SCHEDULER_CONCURRENCY: ${SCHEDULER_CONCURRENCY:-5}
-      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:8080,https://localhost:8080}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:8080,https://localhost:8080,https://localhost,capacitor://localhost}
       OTEL_ENABLED: ${OTEL_ENABLED:-false}
       OTEL_SERVICE_NAME: ${OTEL_BACKEND_SERVICE_NAME:-phedron-backend}
       OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
@@ -167,6 +199,7 @@ services:
     depends_on:
       - backend
     environment:
+      SERVICE_NAME: ${FRONTEND_SERVICE_NAME:-phedron-frontend}
       KEYCLOAK_URL: ${KEYCLOAK_URL}
       KEYCLOAK_REALM: ${KEYCLOAK_REALM}
       KEYCLOAK_CLIENT_ID: ${KEYCLOAK_CLIENT_ID}

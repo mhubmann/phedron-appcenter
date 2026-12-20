@@ -20,7 +20,38 @@ const EPHEMERAL_PKCE_KEYS = {
   oauthState: 'kc_oauth_state',
   offlineRequested: 'kc_offline_requested',
   offlineFallbackDone: 'kc_offline_fallback_done',
+  autoRedirectLog: 'kc_auto_redirect_log',
 };
+
+const AUTO_REDIRECT_WINDOW_MS = 30_000;
+const AUTO_REDIRECT_MAX_ATTEMPTS = 2;
+
+function canAutoRedirect(): boolean {
+  try {
+    const raw = sessionStorage.getItem(EPHEMERAL_PKCE_KEYS.autoRedirectLog);
+    const now = Date.now();
+    const parsed: unknown = raw ? JSON.parse(raw) : [];
+    const recent = Array.isArray(parsed)
+      ? parsed.filter((ts): ts is number => typeof ts === 'number' && now - ts < AUTO_REDIRECT_WINDOW_MS)
+      : [];
+    if (recent.length >= AUTO_REDIRECT_MAX_ATTEMPTS) {
+      return false;
+    }
+    recent.push(now);
+    sessionStorage.setItem(EPHEMERAL_PKCE_KEYS.autoRedirectLog, JSON.stringify(recent));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function resetAutoRedirectGuard(): void {
+  try {
+    sessionStorage.removeItem(EPHEMERAL_PKCE_KEYS.autoRedirectLog);
+  } catch {
+    // Ignore storage access errors
+  }
+}
 
 interface MemoryAuthSession {
   accessToken: string;
@@ -424,6 +455,7 @@ async function completeOAuthCodeCallback(url: URL, cfg: RuntimeEnv): Promise<Aut
     permissions,
   };
 
+  resetAutoRedirectGuard();
   return {
     configured: true,
     authenticated: true,
@@ -723,7 +755,19 @@ export async function initKeycloakAuth(options?: {
     };
   }
 
-  // Browser PWA: Initiate OIDC Authorization Code + PKCE redirect immediately when no session exists
+  // Browser PWA: Initiate OIDC Authorization Code + PKCE redirect when no session exists,
+  // guarded against infinite redirect loops if the IdP or backend rejects the session repeatedly.
+  if (!canAutoRedirect()) {
+    return {
+      configured: true,
+      authenticated: false,
+      biometricLocked: false,
+      biometricStatus,
+      user: null,
+      permissions: null,
+      error: 'Automatic sign-in paused to prevent a redirect loop. Please sign in manually.',
+    };
+  }
   await loginWithKeycloak();
   return {
     configured: true,

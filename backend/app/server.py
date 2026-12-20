@@ -2,17 +2,19 @@ import asyncio
 import logging
 import uvicorn
 from .config import get_settings
-from .telemetry import configure_structured_logging
+from .logging_config import (
+    build_uvicorn_log_config,
+    configure_ndjson_logging,
+    normalize_log_level,
+)
 from .tls import RuntimeTLSManager
 
 _settings = get_settings()
-if _settings.OTEL_LOG_CORRELATION:
-    configure_structured_logging(_settings.OTEL_SERVICE_NAME)
-else:
-    logging.basicConfig(
-        level=logging.INFO,
-        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
-    )
+_service_name = _settings.effective_service_name
+_log_level = normalize_log_level(_settings.LOG_LEVEL)
+configure_ndjson_logging(_service_name, _log_level)
+
+logger = logging.getLogger("phedron.backend.server")
 
 
 class RuntimeTLSUvicornConfig(uvicorn.Config):
@@ -30,13 +32,24 @@ class RuntimeTLSUvicornConfig(uvicorn.Config):
 
 async def main() -> None:
     settings = get_settings()
+    service_name = settings.effective_service_name
+    log_level = normalize_log_level(settings.LOG_LEVEL)
     tls_manager = RuntimeTLSManager.get_instance(settings)
+
+    logger.info(
+        "Starting backend server (host=%s, port=%d, tls_enabled=%s, log_level=%s)",
+        settings.BACKEND_HOST,
+        settings.BACKEND_PORT,
+        settings.TLS_ENABLED,
+        log_level,
+    )
 
     config = RuntimeTLSUvicornConfig(
         "app.main:app",
         host=settings.BACKEND_HOST,
         port=settings.BACKEND_PORT,
-        log_level="info",
+        log_level=log_level.lower(),
+        log_config=build_uvicorn_log_config(service_name, log_level),
         tls_manager=tls_manager,
     )
     server = uvicorn.Server(config)

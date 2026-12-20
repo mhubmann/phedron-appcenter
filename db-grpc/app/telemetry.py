@@ -2,6 +2,11 @@ import json
 import logging
 from typing import Any
 from .config import Settings
+from .logging_config import (
+    NDJSONFormatter,
+    configure_ndjson_logging,
+    set_trace_context_provider,
+)
 
 try:
     from opentelemetry import propagate, trace
@@ -32,43 +37,12 @@ _provider: Any = None
 _initialized = False
 
 
-class TraceCorrelatedJsonFormatter(logging.Formatter):
-    """Formats db-grpc logs as single-line JSON with OpenTelemetry trace/span correlation."""
-
-    def __init__(self, service_name: str) -> None:
-        super().__init__()
-        self._service_name = service_name
-
-    def format(self, record: logging.LogRecord) -> str:
-        trace_id = get_current_trace_id()
-        span_id = get_current_span_id()
-        payload: dict[str, Any] = {
-            "timestamp": self.formatTime(record, "%Y-%m-%dT%H:%M:%S%z"),
-            "level": record.levelname,
-            "service": self._service_name,
-            "logger": record.name,
-            "message": record.getMessage(),
-        }
-        if trace_id:
-            payload["trace_id"] = trace_id
-        if span_id:
-            payload["span_id"] = span_id
-        if record.exc_info:
-            payload["exception"] = self.formatException(record.exc_info)
-        return json.dumps(payload, ensure_ascii=False)
+# Backward-compatible alias for the OTel-independent NDJSON formatter.
+TraceCorrelatedJsonFormatter = NDJSONFormatter
 
 
-def configure_structured_logging(service_name: str) -> None:
-    root = logging.getLogger()
-    root.setLevel(logging.INFO)
-    formatter = TraceCorrelatedJsonFormatter(service_name)
-    if not root.handlers:
-        handler = logging.StreamHandler()
-        handler.setFormatter(formatter)
-        root.addHandler(handler)
-    else:
-        for handler in root.handlers:
-            handler.setFormatter(formatter)
+def configure_structured_logging(service_name: str, log_level: str = "INFO") -> None:
+    configure_ndjson_logging(service_name, log_level)
 
 
 def get_current_trace_id() -> str:
@@ -148,8 +122,11 @@ def init_telemetry(settings: Settings) -> bool:
     MUST be called before creating the asyncpg pool or starting the gRPC server.
     """
     global _provider, _initialized
-    if settings.OTEL_LOG_CORRELATION:
-        configure_structured_logging(settings.OTEL_SERVICE_NAME)
+    configure_ndjson_logging(settings.effective_service_name, settings.LOG_LEVEL)
+    if settings.OTEL_LOG_CORRELATION and settings.is_otel_active and OTEL_AVAILABLE:
+        set_trace_context_provider(lambda: (get_current_trace_id(), get_current_span_id()))
+    else:
+        set_trace_context_provider(None)
 
     if not settings.is_otel_active:
         return False
@@ -161,7 +138,7 @@ def init_telemetry(settings: Settings) -> bool:
 
     resource = Resource.create(
         {
-            "service.name": settings.OTEL_SERVICE_NAME,
+            "service.name": settings.effective_service_name,
             "service.version": "1.0.0",
             "deployment.environment": settings.APP_ENV,
         }
@@ -195,7 +172,7 @@ def init_telemetry(settings: Settings) -> bool:
     _initialized = True
     logger.info(
         "OpenTelemetry initialized for db-grpc (service=%s, endpoint_configured=%s, sample_rate=%.2f)",
-        settings.OTEL_SERVICE_NAME,
+        settings.effective_service_name,
         bool(endpoint),
         settings.OTEL_SAMPLE_RATE,
     )

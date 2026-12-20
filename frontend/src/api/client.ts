@@ -5,6 +5,7 @@ import {
   shouldPropagateTraceHeader,
   startClientSpan,
 } from '../telemetry/otel';
+import { parseAuthBlockReason, reportAuthAccessEvent, type AuthBlockReason } from '../utils/authAccess';
 import {
   isDisconnectionStatus,
   reportBackendConnected,
@@ -26,9 +27,11 @@ import type {
 
 export class ApiError extends Error {
   status: number;
-  constructor(status: number, message: string) {
+  blockReason: AuthBlockReason | null;
+  constructor(status: number, message: string, blockReason: AuthBlockReason | null = null) {
     super(message);
     this.status = status;
+    this.blockReason = blockReason;
   }
 }
 
@@ -86,8 +89,15 @@ async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
 
     if (!response.ok) {
       const text = await response.text();
+      const message = text || `HTTP ${response.status}`;
+      const blockReason = parseAuthBlockReason(response.headers.get('X-Auth-Block-Reason'));
+      if (response.status === 401) {
+        reportAuthAccessEvent({ type: 'unauthorized', status: 401, message });
+      } else if (response.status === 403 && blockReason !== null) {
+        reportAuthAccessEvent({ type: 'blocked', status: 403, reason: blockReason, message });
+      }
       span.end('error', `HTTP ${response.status}`);
-      throw new ApiError(response.status, text || `HTTP ${response.status}`);
+      throw new ApiError(response.status, message, blockReason);
     }
 
     span.end('ok');

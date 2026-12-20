@@ -8,6 +8,7 @@ import {
   type BiometricAvailability,
 } from './auth/biometricVault';
 import {
+  clearAuthSession,
   disableBiometricUnlock,
   enableBiometricUnlockForCurrentSession,
   getTransientSessionSnapshot,
@@ -35,6 +36,7 @@ import { getRuntimeConfig } from './config/runtime';
 import { usePreferences } from './contexts/PreferencesContext';
 import { useConnectionStatus } from './hooks/useConnectionStatus';
 import { flushTelemetryQueue } from './telemetry/otel';
+import { subscribeAuthAccessEvents, type AuthBlockReason } from './utils/authAccess';
 import { checkBackendHealth } from './utils/connectionStatus';
 import type {
   AreaProfile,
@@ -61,6 +63,7 @@ export default function App() {
   const [terminatedReason, setTerminatedReason] = useState<
     'inactivity' | 'expired' | 'biometric_locked' | null
   >(null);
+  const [blockedReason, setBlockedReason] = useState<AuthBlockReason | null>(null);
   const [biometricStatus, setBiometricStatus] = useState<BiometricAvailability>({
     supported: false,
     enrolled: false,
@@ -205,6 +208,24 @@ export default function App() {
     });
   }, [authenticated, keycloakConfigured, clearTransientWorkspace]);
 
+  useEffect(() => {
+    return subscribeAuthAccessEvents((event) => {
+      if (event.type === 'blocked') {
+        clearAuthSession();
+        clearTransientWorkspace();
+        setBiometricLocked(false);
+        setTerminatedReason(null);
+        setBlockedReason(event.reason);
+      } else if (event.type === 'unauthorized') {
+        clearAuthSession();
+        clearTransientWorkspace();
+        setBiometricLocked(false);
+        setBlockedReason(null);
+        setTerminatedReason('expired');
+      }
+    });
+  }, [clearTransientWorkspace]);
+
   const handleEnableBiometrics = useCallback(async () => {
     if (biometricBusy) return;
     setBiometricFeedback(null);
@@ -306,7 +327,9 @@ export default function App() {
   }, [view, hasAdminPermission]);
 
   const canPollRuns = Boolean(
-    runtimeCfg.API_BASE_URL && (!keycloakConfigured || (authenticated && hasAnyRolePermission))
+    runtimeCfg.API_BASE_URL &&
+      !blockedReason &&
+      (!keycloakConfigured || (authenticated && hasAnyRolePermission))
   );
 
   const refreshRunsOnly = useCallback(async () => {
@@ -497,6 +520,7 @@ export default function App() {
                   clearTransientWorkspace();
                   setBiometricLocked(false);
                   setTerminatedReason(null);
+                  setBlockedReason(null);
                   setBiometricStatus(await getBiometricVaultStatus());
                 });
               }}
@@ -695,7 +719,61 @@ export default function App() {
             </div>
           )}
 
-        {terminatedReason && terminatedReason !== 'biometric_locked' && !authenticated && (
+        {blockedReason && (
+          <div
+            role="alert"
+            className="relative overflow-hidden rounded-xl border border-red-400/50 bg-[#12070a] p-7 text-white"
+          >
+            <PhedronWireframeBackdrop className="absolute inset-0 h-full w-full opacity-35" />
+            <div
+              aria-hidden="true"
+              className="absolute inset-0 bg-gradient-to-r from-[#12070a]/95 via-[#12070a]/90 to-[#12070a]/65 rtl:bg-gradient-to-l"
+            />
+            <div className="relative z-10 flex flex-col gap-5 sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex items-start gap-4 max-w-2xl">
+                <ShieldAlert className="h-7 w-7 text-red-400 mt-0.5 shrink-0" aria-hidden="true" />
+                <div className="space-y-1.5">
+                  <div className="font-mono text-xs font-semibold tracking-[0.2em] text-red-300 uppercase">
+                    HTTP 403
+                  </div>
+                  <h2 className="text-lg font-semibold text-white">
+                    {t('auth.accessBlockedTitle')}
+                  </h2>
+                  <p className="text-sm text-slate-200 leading-relaxed">
+                    {blockedReason === 'bad_origin'
+                      ? t('auth.accessBlockedOriginDesc')
+                      : blockedReason === 'integrity_failed'
+                        ? t('auth.accessBlockedIntegrityDesc')
+                        : t('auth.accessBlockedDesc')}
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-3 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    void logoutFromKeycloak().then(async () => {
+                      clearTransientWorkspace();
+                      setBlockedReason(null);
+                      setTerminatedReason(null);
+                      setBiometricLocked(false);
+                      setBiometricStatus(await getBiometricVaultStatus());
+                    });
+                  }}
+                  className="min-h-[44px] inline-flex items-center justify-center gap-2 rounded-lg bg-red-500 px-4 py-2.5 text-sm font-semibold text-white hover:bg-red-400 transition-colors whitespace-nowrap shrink-0"
+                >
+                  <LogOut className="h-4 w-4 rtl:rotate-180" aria-hidden="true" />
+                  {t('nav.logOut')}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {terminatedReason &&
+          terminatedReason !== 'biometric_locked' &&
+          !blockedReason &&
+          !authenticated && (
           <div className="relative overflow-hidden rounded-xl border border-cyan-400/30 bg-[#070d14] p-7 text-white">
             <PhedronWireframeBackdrop className="absolute inset-0 h-full w-full opacity-45" />
             <div
@@ -838,6 +916,7 @@ export default function App() {
 
         {view !== 'manual' &&
           (!keycloakConfigured || (authenticated && hasAnyRolePermission)) &&
+          !blockedReason &&
           !terminatedReason &&
           !biometricLocked && (
           <>

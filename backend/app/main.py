@@ -13,6 +13,7 @@ from .auth import (
     require_pac_admin,
 )
 from .config import get_settings
+from .crowdsec import CrowdSecLapiClient
 from .grpc_db_client import (
     CustomerAlreadyExistsError,
     CustomerValidationError,
@@ -47,6 +48,15 @@ from .schemas import (
     SimulationStartRequest,
     TemperatureContributionOut,
 )
+from .security import (
+    EnumerationDetector,
+    emit_security_event,
+    extract_real_client_ip,
+    parse_real_ip_headers,
+    parse_trusted_proxy_cidrs,
+    sanitize_origin,
+    sanitize_route,
+)
 from .simulation_engine import LiveRunState, SimulationManager
 from .telemetry import (
     close_telemetry_forwarder,
@@ -66,17 +76,27 @@ token_manager = OMSTokenManager.get_instance(settings)
 oms_client = OMSClient(settings, token_manager)
 db_client = DBGrpcClient(settings)
 simulation_manager = SimulationManager(settings, oms_client, db_client)
+crowdsec_client = CrowdSecLapiClient(settings)
+trusted_proxy_networks = parse_trusted_proxy_cidrs(settings.TRUSTED_PROXY_CIDRS)
+real_ip_headers = parse_real_ip_headers(settings.REAL_IP_HEADERS)
+allowed_cors_origins = frozenset(settings.cors_origin_list)
+enumeration_detector = EnumerationDetector(
+    threshold=settings.SECURITY_ENUM_THRESHOLD,
+    window_seconds=settings.SECURITY_ENUM_WINDOW_SECONDS,
+)
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     tls_manager.start_watcher()
+    crowdsec_client.start()
     await db_client.sync_profiles(force=True)
     simulation_manager.start_scheduler()
     try:
         yield
     finally:
         await simulation_manager.stop_scheduler()
+        await crowdsec_client.stop()
         await tls_manager.stop_watcher()
         await oms_client.close()
         await token_manager.close()
@@ -90,6 +110,7 @@ app = FastAPI(
     version="1.0.0",
     lifespan=lifespan,
 )
+app.state.crowdsec_client = crowdsec_client
 
 init_telemetry(settings, app)
 
@@ -105,15 +126,98 @@ app.add_middleware(
         "traceparent",
         "tracestate",
         "baggage",
+        settings.PLAY_INTEGRITY_HEADER,
     ],
-    expose_headers=["traceparent", "X-Trace-Id", "Retry-After"],
+    expose_headers=["traceparent", "X-Trace-Id", "Retry-After", "X-Auth-Block-Reason"],
     max_age=600,
 )
 
 
 @app.middleware("http")
-async def attach_trace_response_headers(request: Request, call_next):
+async def security_and_trace_middleware(request: Request, call_next):
+    source_ip = extract_real_client_ip(request, trusted_proxy_networks, real_ip_headers)
+    origin = sanitize_origin(request.headers.get("origin"))
+    route = sanitize_route(request.method, request.url.path)
+    request.state.source_ip = source_ip
+    request.state.origin = origin
+    request.state.route = route
+    request.state.user_id = None
+
+    # Enforce strict Origin allowlist on API requests when an Origin header is supplied
+    if (
+        origin is not None
+        and request.url.path.startswith("/api/")
+        and request.method.upper() != "OPTIONS"
+    ):
+        normalized_origin = origin.rstrip("/")
+        if normalized_origin not in allowed_cors_origins:
+            emit_security_event(
+                service_name=settings.effective_service_name,
+                source_ip=source_ip,
+                user_id=None,
+                origin=origin,
+                event="bad_origin",
+                route=route,
+                status_code=status.HTTP_403_FORBIDDEN,
+                level="WARNING",
+                security_log_file=settings.SECURITY_LOG_FILE,
+                detail="origin_not_allowed",
+            )
+            return JSONResponse(
+                status_code=status.HTTP_403_FORBIDDEN,
+                content={"detail": "Origin is not permitted."},
+                headers={"X-Auth-Block-Reason": "bad_origin"},
+            )
+
+    # Optional short-lived IP/range ban enforcement (disabled by default for mobile CGNAT safety)
+    if request.url.path != "/health" and crowdsec_client.enabled:
+        ip_ban = crowdsec_client.cache.check_ip(source_ip)
+        if ip_ban is not None:
+            emit_security_event(
+                service_name=settings.effective_service_name,
+                source_ip=source_ip,
+                user_id=None,
+                origin=origin,
+                event="crowdsec_ip_banned",
+                route=route,
+                status_code=status.HTTP_403_FORBIDDEN,
+                level="WARNING",
+                security_log_file=settings.SECURITY_LOG_FILE,
+                detail=ip_ban.reason,
+            )
+            ip_ban_headers = {"X-Auth-Block-Reason": "crowdsec_ban"}
+            if origin is not None and origin.rstrip("/") in allowed_cors_origins:
+                ip_ban_headers["Access-Control-Allow-Origin"] = origin.rstrip("/")
+                ip_ban_headers["Access-Control-Allow-Credentials"] = "true"
+                ip_ban_headers["Access-Control-Expose-Headers"] = "X-Auth-Block-Reason"
+                ip_ban_headers["Vary"] = "Origin"
+            return JSONResponse(
+                status_code=status.HTTP_403_FORBIDDEN,
+                content={"detail": "Access blocked by security policy."},
+                headers=ip_ban_headers,
+            )
+
     response = await call_next(request)
+
+    if response.status_code == status.HTTP_404_NOT_FOUND and (
+        request.url.path.startswith("/api/customers/")
+        or request.url.path.startswith("/api/simulations/")
+    ):
+        user_id = getattr(request.state, "user_id", None)
+        if enumeration_detector.record_not_found(source_ip, user_id):
+            emit_security_event(
+                service_name=settings.effective_service_name,
+                source_ip=source_ip,
+                user_id=user_id,
+                origin=origin,
+                event="id_enumeration_suspect",
+                route=route,
+                status_code=status.HTTP_404_NOT_FOUND,
+                level="WARNING",
+                security_log_file=settings.SECURITY_LOG_FILE,
+                detail="repeated_404_lookups",
+            )
+
     trace_id = get_current_trace_id()
     traceparent = get_current_traceparent()
     if trace_id:
@@ -448,6 +552,7 @@ async def get_simulation_status(
 @app.post("/api/simulations/{run_id}/cancel")
 async def cancel_simulation(
     run_id: UUID,
+    request: Request,
     auth_ctx: dict[str, Any] = Depends(require_authenticated_app_user),
 ) -> dict[str, str]:
     actor_sub = str(auth_ctx.get("sub") or "n/a").strip() or "n/a"
@@ -462,6 +567,18 @@ async def cancel_simulation(
     if result == "not_found":
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Active or queued simulation not found")
     if result == "forbidden":
+        emit_security_event(
+            service_name=settings.effective_service_name,
+            source_ip=getattr(request.state, "source_ip", "unknown"),
+            user_id=actor_sub,
+            origin=getattr(request.state, "origin", None),
+            event="permission_denied",
+            route=getattr(request.state, "route", sanitize_route(request.method, request.url.path)),
+            status_code=status.HTTP_403_FORBIDDEN,
+            level="WARNING",
+            security_log_file=settings.SECURITY_LOG_FILE,
+            detail="cancel_foreign_queued_job",
+        )
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Only the job owner or a pac-admin user can abort this queued job.",
@@ -525,8 +642,20 @@ async def ingest_browser_traces(
     Keeps the internal OpenTelemetry Collector private while avoiding cross-origin
     collector CORS exposure for browser and Capacitor PWA clients.
     """
-    subject = str(auth_ctx.get("sub") or (request.client.host if request.client else "unknown"))
+    subject = str(auth_ctx.get("sub") or getattr(request.state, "source_ip", "unknown"))
     if not telemetry_rate_limiter.allow(subject):
+        emit_security_event(
+            service_name=settings.effective_service_name,
+            source_ip=getattr(request.state, "source_ip", "unknown"),
+            user_id=auth_ctx.get("sub"),
+            origin=getattr(request.state, "origin", None),
+            event="rate_limit_exceeded",
+            route=getattr(request.state, "route", sanitize_route(request.method, request.url.path)),
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            level="WARNING",
+            security_log_file=settings.SECURITY_LOG_FILE,
+            detail="telemetry_ingest_rate_limit",
+        )
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail="Telemetry ingest rate limit exceeded.",
