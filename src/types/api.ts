@@ -163,6 +163,11 @@ export interface SimulationRun {
   triggered_by: string;
   status: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled' | string;
   event_log: SimulationEventEntry[];
+  created_at: string;
+  created_by: string;
+  article_categories?: string[];
+  temperature_contribution?: TemperatureContribution[];
+  queue_position?: number | null;
   started_at: string;
   finished_at: string | null;
 }

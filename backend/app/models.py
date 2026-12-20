@@ -129,3 +129,7 @@ class SimulationRunData:
     event_log: list[dict] = field(default_factory=list)
     started_at: datetime | None = None
     finished_at: datetime | None = None
+    created_at: datetime | None = None
+    created_by: str = "n/a"
+    article_categories: list[str] = field(default_factory=list)
+    temperature_contribution: list[TemperatureContributionData] = field(default_factory=list)

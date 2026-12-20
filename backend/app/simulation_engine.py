@@ -1,10 +1,11 @@
 import asyncio
 import copy
 import random
+from collections import deque
 from contextlib import nullcontext
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID
 from .config import Settings
 from .customer_service import build_existing_customer_pool, create_new_customer
@@ -26,6 +27,15 @@ from .schemas import (
 from .telemetry import get_tracer
 
 
+def _sanitize_actor_sub(value: str | None) -> str:
+    if not isinstance(value, str):
+        return "n/a"
+    cleaned = value.strip()
+    if not cleaned:
+        return "n/a"
+    return cleaned[:128]
+
+
 @dataclass
 class LiveRunState:
     run_id: UUID
@@ -41,6 +51,9 @@ class LiveRunState:
     outlier_exceed_percentage: float
     triggered_by: str
     started_at: datetime
+    created_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
+    created_by: str = "n/a"
+    article_categories: list[str] = field(default_factory=list)
     temperature_contribution: list[TemperatureContributionData] = field(default_factory=list)
     status: str = "running"
     completed_orders: int = 0
@@ -124,6 +137,14 @@ def _to_selected_timeslot(slot: OMSTimeSlotCapacity) -> dict[str, Any]:
     }
 
 
+@dataclass
+class _QueuedJobEntry:
+    state: LiveRunState
+    profile: AreaProfileData
+    business_profile: BusinessProfileData
+    articles: list[ArticleData]
+
+
 class SimulationManager:
     def __init__(
         self,
@@ -136,11 +157,45 @@ class SimulationManager:
         self._db_client = db_client
         self._runs: dict[UUID, LiveRunState] = {}
         self._tasks: dict[UUID, asyncio.Task[None]] = {}
+        self._region_locks: dict[int, asyncio.Lock] = {}
+        self._active_by_region: dict[int, UUID] = {}
+        self._queues_by_region: dict[int, deque[_QueuedJobEntry]] = {}
+        self._queued_lookup: dict[UUID, _QueuedJobEntry] = {}
         self._state_lock = asyncio.Lock()
         self._scheduler_task: asyncio.Task[None] | None = None
 
+    def _get_region_lock(self, area_profile_id: int) -> asyncio.Lock:
+        lock = self._region_locks.get(area_profile_id)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._region_locks[area_profile_id] = lock
+        return lock
+
     def has_active_simulations(self) -> bool:
         return any(run.status in ("queued", "running") for run in self._runs.values())
+
+    def get_queue_position(self, run_id: UUID) -> int | None:
+        entry = self._queued_lookup.get(run_id)
+        if entry is None or entry.state.status != "queued":
+            return None
+        queue = self._queues_by_region.get(entry.state.area_profile_id)
+        if not queue:
+            return None
+        for idx, queued in enumerate(queue, start=1):
+            if queued.state.run_id == run_id:
+                return idx
+        return None
+
+    def get_queued_count(self, area_profile_id: int | None = None) -> int:
+        if area_profile_id is not None:
+            queue = self._queues_by_region.get(area_profile_id)
+            return sum(1 for item in queue if item.state.status == "queued") if queue else 0
+        return sum(
+            1
+            for queue in self._queues_by_region.values()
+            for item in queue
+            if item.state.status == "queued"
+        )
 
     async def start_simulation(
         self,
@@ -156,6 +211,7 @@ class SimulationManager:
         outlier_exceed_percentage: float | None = None,
         temperature_contribution: list[TemperatureContributionOut] | None = None,
         triggered_by: str = "manual",
+        created_by: str = "n/a",
     ) -> LiveRunState:
         await self._db_client.sync_profiles()
 
@@ -259,55 +315,242 @@ class SimulationManager:
         else:
             effective_temp_contributions = list(business_profile.temperature_contribution or [])
 
-        run = await self._db_client.create_simulation_run(
-            area_profile_id=profile.id,
-            business_profile_id=business_profile.id,
-            mode=mode,
-            concurrency=concurrency,
-            existing_customer_ratio=existing_customer_ratio,
-            target_orders=target_orders,
-            average_order_lines=avg_lines,
-            outlier_exceed_percentage=outlier_pct,
-            triggered_by=triggered_by,
-            status="running",
-        )
+        safe_created_by = _sanitize_actor_sub(created_by)
+        region_lock = self._get_region_lock(profile.id)
 
-        live_state = LiveRunState(
-            run_id=run.id,
-            area_profile_id=profile.id,
-            area_profile_name=profile.name,
-            business_profile_id=business_profile.id,
-            business_profile_name=business_profile.name,
-            mode=mode,
-            concurrency=concurrency,
-            existing_customer_ratio=existing_customer_ratio,
-            target_orders=target_orders,
-            average_order_lines=avg_lines,
-            outlier_exceed_percentage=outlier_pct,
-            triggered_by=triggered_by,
-            started_at=run.started_at or datetime.now(timezone.utc),
-            temperature_contribution=effective_temp_contributions,
-        )
-        self._runs[run.id] = live_state
+        async with region_lock:
+            is_region_busy = profile.id in self._active_by_region
+            initial_status = "queued" if is_region_busy else "running"
 
-        task = asyncio.create_task(
-            self._execute_run(live_state, profile, business_profile, articles)
-        )
-        self._tasks[run.id] = task
-        return live_state
+            run = await self._db_client.create_simulation_run(
+                area_profile_id=profile.id,
+                business_profile_id=business_profile.id,
+                mode=mode,
+                concurrency=concurrency,
+                existing_customer_ratio=existing_customer_ratio,
+                target_orders=target_orders,
+                average_order_lines=avg_lines,
+                outlier_exceed_percentage=outlier_pct,
+                triggered_by=triggered_by,
+                status=initial_status,
+                created_by=safe_created_by,
+                article_categories=categories,
+                temperature_contribution=effective_temp_contributions,
+            )
+
+            now_utc = datetime.now(timezone.utc)
+            live_state = LiveRunState(
+                run_id=run.id,
+                area_profile_id=profile.id,
+                area_profile_name=profile.name,
+                business_profile_id=business_profile.id,
+                business_profile_name=business_profile.name,
+                mode=mode,
+                concurrency=concurrency,
+                existing_customer_ratio=existing_customer_ratio,
+                target_orders=target_orders,
+                average_order_lines=avg_lines,
+                outlier_exceed_percentage=outlier_pct,
+                triggered_by=triggered_by,
+                started_at=run.started_at or now_utc,
+                created_at=run.created_at or run.started_at or now_utc,
+                created_by=safe_created_by,
+                article_categories=list(categories),
+                temperature_contribution=effective_temp_contributions,
+                status=initial_status,
+            )
+            self._runs[run.id] = live_state
+
+            if is_region_busy:
+                queue = self._queues_by_region.setdefault(profile.id, deque())
+                entry = _QueuedJobEntry(
+                    state=live_state,
+                    profile=profile,
+                    business_profile=business_profile,
+                    articles=articles,
+                )
+                queue.append(entry)
+                self._queued_lookup[run.id] = entry
+                position = len(queue)
+                live_state.append_event(
+                    shopper_id=0,
+                    customer_no="-",
+                    reservation_no=None,
+                    action="JOB_QUEUED",
+                    reason="OK",
+                    detail=(
+                        f"Region profile {profile.name} already has an active job. "
+                        f"Queued at position #{position}."
+                    ),
+                )
+                try:
+                    await self._persist_progress(live_state)
+                except Exception:
+                    pass
+                return live_state
+
+            self._active_by_region[profile.id] = run.id
+            task = asyncio.create_task(
+                self._execute_run(live_state, profile, business_profile, articles)
+            )
+            self._tasks[run.id] = task
+            return live_state
 
     def get_live_state(self, run_id: UUID) -> LiveRunState | None:
         return self._runs.get(run_id)
 
-    async def cancel_simulation(self, run_id: UUID) -> bool:
+    async def cancel_simulation(
+        self,
+        run_id: UUID,
+        *,
+        actor_sub: str = "n/a",
+        is_admin: bool = False,
+        is_operator: bool = False,
+    ) -> Literal["cancelling", "cancelled", "not_found", "forbidden"]:
+        actor = _sanitize_actor_sub(actor_sub)
         state = self._runs.get(run_id)
         if state is None:
-            return False
-        state.cancelled = True
-        task = self._tasks.get(run_id)
-        if task and not task.done():
-            task.cancel()
-        return True
+            db_run = await self._db_client.get_simulation_run(run_id)
+            if db_run is None or db_run.status != "queued":
+                return "not_found"
+            owner = _sanitize_actor_sub(db_run.created_by)
+            if not (is_admin or (actor != "n/a" and owner == actor)):
+                return "forbidden"
+            now_utc = datetime.now(timezone.utc)
+            events = list(db_run.event_log or [])
+            events.append(
+                {
+                    "timestamp": now_utc.isoformat(),
+                    "shopper_id": 0,
+                    "customer_no": "-",
+                    "reservation_no": None,
+                    "action": "JOB_CANCELLED_FROM_QUEUE",
+                    "reason": "ADMIN_CANCELLED" if is_admin and owner != actor else "OWNER_CANCELLED",
+                    "detail": "Queued job aborted before execution started.",
+                }
+            )
+            await self._db_client.update_simulation_run_progress(
+                run_id=db_run.id,
+                completed_orders=db_run.completed_orders,
+                failed_orders=db_run.failed_orders,
+                aborted_orders=db_run.aborted_orders,
+                new_customers_created=db_run.new_customers_created,
+                existing_customers_reused=db_run.existing_customers_reused,
+                timeslot_adjustments=db_run.timeslot_adjustments,
+                status="cancelled",
+                event_log=events[-100:],
+                finished_at=now_utc,
+            )
+            return "cancelled"
+
+        region_lock = self._get_region_lock(state.area_profile_id)
+        async with region_lock:
+            if state.status == "queued":
+                if not (is_admin or (actor != "n/a" and state.created_by == actor)):
+                    return "forbidden"
+                queue = self._queues_by_region.get(state.area_profile_id)
+                if queue is not None:
+                    self._queues_by_region[state.area_profile_id] = deque(
+                        item for item in queue if item.state.run_id != run_id
+                    )
+                self._queued_lookup.pop(run_id, None)
+                state.cancelled = True
+                state.status = "cancelled"
+                state.finished_at = datetime.now(timezone.utc)
+                state.append_event(
+                    shopper_id=0,
+                    customer_no="-",
+                    reservation_no=None,
+                    action="JOB_CANCELLED_FROM_QUEUE",
+                    reason=(
+                        "ADMIN_CANCELLED"
+                        if is_admin and state.created_by != actor
+                        else "OWNER_CANCELLED"
+                    ),
+                    detail="Queued job aborted before execution started.",
+                )
+                try:
+                    await self._persist_progress(state)
+                except Exception:
+                    pass
+                return "cancelled"
+
+            if state.status == "running":
+                if not (
+                    is_admin
+                    or (actor != "n/a" and state.created_by == actor)
+                    or (state.created_by == "n/a" and is_operator)
+                ):
+                    return "forbidden"
+                state.cancelled = True
+                task = self._tasks.get(run_id)
+                if task and not task.done():
+                    task.cancel()
+                return "cancelling"
+
+            return "not_found"
+
+    async def _promote_next_for_region(self, area_profile_id: int, finished_run_id: UUID) -> None:
+        region_lock = self._get_region_lock(area_profile_id)
+        async with region_lock:
+            if self._active_by_region.get(area_profile_id) == finished_run_id:
+                self._active_by_region.pop(area_profile_id, None)
+            self._tasks.pop(finished_run_id, None)
+
+            if area_profile_id in self._active_by_region:
+                return
+
+            queue = self._queues_by_region.get(area_profile_id)
+            while queue:
+                next_entry = queue.popleft()
+                self._queued_lookup.pop(next_entry.state.run_id, None)
+                if next_entry.state.cancelled or next_entry.state.status != "queued":
+                    continue
+
+                now_utc = datetime.now(timezone.utc)
+                next_entry.state.status = "running"
+                next_entry.state.started_at = now_utc
+                next_entry.state.append_event(
+                    shopper_id=0,
+                    customer_no="-",
+                    reservation_no=None,
+                    action="JOB_DEQUEUED_STARTED",
+                    reason="OK",
+                    detail=(
+                        f"Previous job completed for {next_entry.profile.name}; "
+                        f"starting queued job now."
+                    ),
+                )
+                try:
+                    await self._persist_progress(next_entry.state, started_at=now_utc)
+                except Exception as exc:
+                    next_entry.state.status = "failed"
+                    next_entry.state.finished_at = datetime.now(timezone.utc)
+                    next_entry.state.append_event(
+                        shopper_id=0,
+                        customer_no="-",
+                        reservation_no=None,
+                        action="RUN_ERROR",
+                        reason="INTERNAL_ERROR",
+                        detail=f"Failed to start queued job: {exc}",
+                    )
+                    try:
+                        await self._persist_progress(next_entry.state)
+                    except Exception:
+                        pass
+                    continue
+
+                self._active_by_region[area_profile_id] = next_entry.state.run_id
+                task = asyncio.create_task(
+                    self._execute_run(
+                        next_entry.state,
+                        next_entry.profile,
+                        next_entry.business_profile,
+                        next_entry.articles,
+                    )
+                )
+                self._tasks[next_entry.state.run_id] = task
+                break
 
     async def _think_delay(self, mode: str) -> None:
         if mode == "normal":
@@ -315,7 +558,9 @@ class SimulationManager:
         elif mode == "slow":
             await asyncio.sleep(random.uniform(12.0, 30.0))
 
-    async def _persist_progress(self, state: LiveRunState) -> None:
+    async def _persist_progress(
+        self, state: LiveRunState, *, started_at: datetime | None = None
+    ) -> None:
         await self._db_client.update_simulation_run_progress(
             run_id=state.run_id,
             completed_orders=state.completed_orders,
@@ -327,6 +572,7 @@ class SimulationManager:
             status=state.status,
             event_log=state.event_log[-100:],
             finished_at=state.finished_at,
+            started_at=started_at,
         )
 
     async def _execute_run(
@@ -439,7 +685,10 @@ class SimulationManager:
                     span.set_attribute("simulation.existing_reused", state.existing_customers_reused)
                     span.set_attribute("simulation.new_created", state.new_customers_created)
                 state.finished_at = datetime.now(timezone.utc)
-                await self._persist_progress(state)
+                try:
+                    await self._persist_progress(state)
+                finally:
+                    await self._promote_next_for_region(profile.id, finished_run_id=state.run_id)
 
     async def _abort_reservation(
         self,
@@ -902,6 +1151,7 @@ class SimulationManager:
                     concurrency=clamped_concurrency,
                     mode=profile.default_mode,
                     triggered_by="scheduler",
+                    created_by="n/a",
                 )
             except asyncio.CancelledError:
                 raise

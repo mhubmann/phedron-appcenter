@@ -120,6 +120,8 @@ CREATE TABLE IF NOT EXISTS simulation_runs (
     target_orders INTEGER NOT NULL CHECK (target_orders > 0),
     average_order_lines INTEGER NOT NULL DEFAULT 12 CHECK (average_order_lines >= 1),
     outlier_exceed_percentage NUMERIC(6, 2) NOT NULL DEFAULT 10.00 CHECK (outlier_exceed_percentage >= 0),
+    article_categories JSONB NOT NULL DEFAULT '[]'::jsonb,
+    temperature_contribution JSONB NOT NULL DEFAULT '[]'::jsonb,
     completed_orders INTEGER NOT NULL DEFAULT 0,
     failed_orders INTEGER NOT NULL DEFAULT 0,
     aborted_orders INTEGER NOT NULL DEFAULT 0,
@@ -127,13 +129,20 @@ CREATE TABLE IF NOT EXISTS simulation_runs (
     existing_customers_reused INTEGER NOT NULL DEFAULT 0,
     timeslot_adjustments INTEGER NOT NULL DEFAULT 0,
     triggered_by VARCHAR(128) NOT NULL DEFAULT 'manual',
+    created_by VARCHAR(128) NOT NULL DEFAULT 'n/a',
     status VARCHAR(32) NOT NULL DEFAULT 'queued' CHECK (status IN ('queued', 'running', 'completed', 'failed', 'cancelled')),
     event_log JSONB NOT NULL DEFAULT '[]'::jsonb,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     started_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     finished_at TIMESTAMPTZ
 );
 
 CREATE INDEX IF NOT EXISTS idx_simulation_runs_started_at ON simulation_runs(started_at DESC);
+CREATE INDEX IF NOT EXISTS idx_simulation_runs_created_at ON simulation_runs(created_at DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_simulation_runs_one_running_per_region
+    ON simulation_runs(area_profile_id) WHERE status = 'running';
+CREATE INDEX IF NOT EXISTS idx_simulation_runs_queue_order
+    ON simulation_runs(area_profile_id, created_at ASC) WHERE status = 'queued';
 
 -- ==============================================================================
 -- Seed Data: Region Profiles (ES, GB, AT, MX — synced in full by db-grpc)

@@ -105,10 +105,10 @@ export default function App() {
     setDataError(null);
     try {
       const [profilesRes, businessRes, articlesRes, customersRes, runsRes] = await Promise.all([
-        apiClient.getAreaProfiles(),
-        apiClient.getBusinessProfiles(),
-        apiClient.getArticles(),
-        apiClient.getCustomers(),
+        apiClient.getAreaProfiles().catch(() => [] as AreaProfile[]),
+        apiClient.getBusinessProfiles().catch(() => [] as BusinessProfile[]),
+        apiClient.getArticles().catch(() => [] as Article[]),
+        apiClient.getCustomers().catch(() => [] as Customer[]),
         apiClient.getSimulations(),
       ]);
       setAreaProfiles(profilesRes);
@@ -118,8 +118,11 @@ export default function App() {
       setRuns(runsRes);
       setActiveRun((prev) => {
         if (runsRes.length === 0) return null;
-        if (prev && runsRes.some((r) => r.id === prev.id)) return prev;
-        return runsRes[0];
+        if (prev) {
+          const refreshed = runsRes.find((r) => r.id === prev.id);
+          if (refreshed) return refreshed;
+        }
+        return runsRes.find((r) => r.status === 'running') ?? runsRes[0];
       });
     } catch (err) {
       setDataError(err instanceof Error ? err.message : 'Unable to load workspace data.');
@@ -143,7 +146,10 @@ export default function App() {
         setTerminatedReason(null);
         setBiometricFeedback(null);
         void flushTelemetryQueue();
-        if (result.permissions?.orderManagerOperator && runtimeCfg.API_BASE_URL) {
+        if (
+          (result.permissions?.orderManagerOperator || result.permissions?.pacAdmin) &&
+          runtimeCfg.API_BASE_URL
+        ) {
           void loadWorkspaceData();
         }
       }
@@ -255,7 +261,10 @@ export default function App() {
       setBiometricLocked(false);
       setTerminatedReason(null);
       setAuthenticated(true);
-      if (unlocked.permissions.orderManagerOperator && runtimeCfg.API_BASE_URL) {
+      if (
+        (unlocked.permissions.orderManagerOperator || unlocked.permissions.pacAdmin) &&
+        runtimeCfg.API_BASE_URL
+      ) {
         void loadWorkspaceData();
       }
     } catch (err) {
@@ -296,15 +305,58 @@ export default function App() {
     }
   }, [view, hasAdminPermission]);
 
+  const canPollRuns = Boolean(
+    runtimeCfg.API_BASE_URL && (!keycloakConfigured || (authenticated && hasAnyRolePermission))
+  );
+
+  const refreshRunsOnly = useCallback(async () => {
+    if (!canPollRuns) return;
+    try {
+      const runsRes = await apiClient.getSimulations();
+      setRuns(runsRes);
+      setActiveRun((prev) => {
+        if (runsRes.length === 0) return null;
+        if (prev) {
+          const updated = runsRes.find((r) => r.id === prev.id);
+          if (updated) return updated;
+        }
+        return runsRes.find((r) => r.status === 'running') ?? runsRes[0];
+      });
+    } catch {
+      // Background polling errors are handled by connection status tracking.
+    }
+  }, [canPollRuns]);
+
+  const hasActiveOrQueuedRuns = runs.some((r) => r.status === 'running' || r.status === 'queued');
+
+  useEffect(() => {
+    if (!canPollRuns || !hasActiveOrQueuedRuns) return;
+    const timer = window.setInterval(() => {
+      void refreshRunsOnly();
+    }, 2500);
+    return () => window.clearInterval(timer);
+  }, [canPollRuns, hasActiveOrQueuedRuns, refreshRunsOnly]);
+
   const handleRunStarted = (newRun: SimulationRun) => {
-    setActiveRun(newRun);
-    setRuns((prev) => [newRun, ...prev]);
+    setRuns((prev) => [newRun, ...prev.filter((r) => r.id !== newRun.id)]);
+    if (newRun.status !== 'queued') {
+      setActiveRun(newRun);
+    }
+    void refreshRunsOnly();
   };
 
   const handleRunUpdated = useCallback((updatedRun: SimulationRun) => {
-    setActiveRun(updatedRun);
+    setActiveRun((prev) => (prev && prev.id === updatedRun.id ? updatedRun : prev));
     setRuns((prev) => prev.map((r) => (r.id === updatedRun.id ? updatedRun : r)));
   }, []);
+
+  const handleCancelQueued = useCallback(
+    async (runId: string) => {
+      await apiClient.cancelSimulation(runId);
+      await refreshRunsOnly();
+    },
+    [refreshRunsOnly]
+  );
 
   if (!authReady) {
     return (
@@ -380,7 +432,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => setView('history')}
-              disabled={!hasOperatorPermission}
+              disabled={!hasAnyRolePermission}
               className={`whitespace-nowrap shrink-0 transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${
                 view === 'history'
                   ? 'text-[#070c12] dark:text-white font-semibold underline decoration-cyan-600 dark:decoration-cyan-400 decoration-2 underline-offset-8'
@@ -495,7 +547,7 @@ export default function App() {
           <button
             type="button"
             onClick={() => setView('history')}
-            disabled={!hasOperatorPermission}
+            disabled={!hasAnyRolePermission}
             className={`whitespace-nowrap shrink-0 disabled:opacity-40 ${
               view === 'history'
                 ? 'text-cyan-700 dark:text-cyan-300 font-semibold'
@@ -799,7 +851,7 @@ export default function App() {
                   if (hasOperatorPermission) setView('catalog');
                 }}
                 onOpenHistory={() => {
-                  if (hasOperatorPermission) setView('history');
+                  if (hasAnyRolePermission) setView('history');
                 }}
                 areaProfileCount={areaProfiles.length}
                 businessProfileCount={businessProfiles.length}
@@ -814,9 +866,11 @@ export default function App() {
               <OrderManagerPanel
                 areaProfiles={areaProfiles}
                 businessProfiles={businessProfiles}
+                runs={runs}
                 activeRun={activeRun}
                 onRunStarted={handleRunStarted}
                 onRunUpdated={handleRunUpdated}
+                onRefreshRuns={() => void refreshRunsOnly()}
                 canCallApi={canCallApi}
               />
             )}
@@ -832,14 +886,18 @@ export default function App() {
               />
             )}
 
-            {view === 'history' && hasOperatorPermission && (
+            {view === 'history' && hasAnyRolePermission && (
               <RunHistoryView
                 runs={runs}
+                currentUserSub={user?.sub ?? null}
+                isAdmin={hasAdminPermission}
+                keycloakConfigured={keycloakConfigured}
                 onInspectRun={(run) => {
                   setActiveRun(run);
-                  setView('order-manager');
+                  if (hasOperatorPermission) setView('order-manager');
                 }}
-                onRefresh={() => void loadWorkspaceData()}
+                onCancelQueued={handleCancelQueued}
+                onRefresh={() => void refreshRunsOnly()}
                 loading={loadingData}
               />
             )}

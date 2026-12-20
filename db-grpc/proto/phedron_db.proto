@@ -241,6 +241,10 @@ message SimulationRunMessage {
   string started_at = 22;
   bool has_finished_at = 23;
   string finished_at = 24;
+  string created_at = 25;
+  string created_by = 26;
+  repeated string article_categories = 27;
+  repeated supplychain.config.v1.TemperatureContribution temperature_contribution = 28;
 }
 
 message CreateSimulationRunRequest {
@@ -255,6 +259,9 @@ message CreateSimulationRunRequest {
   double outlier_exceed_percentage = 9;
   string triggered_by = 10;
   string status = 11;
+  string created_by = 12;
+  repeated string article_categories = 13;
+  repeated supplychain.config.v1.TemperatureContribution temperature_contribution = 14;
 }
 
 message UpdateSimulationRunProgressRequest {
@@ -269,6 +276,8 @@ message UpdateSimulationRunProgressRequest {
   repeated SimulationEventMessage event_log = 9;
   bool has_finished_at = 10;
   string finished_at = 11;
+  bool has_started_at = 12;
+  string started_at = 13;
 }
 
 message UpdateSimulationRunProgressResponse {

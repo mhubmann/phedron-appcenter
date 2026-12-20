@@ -221,6 +221,11 @@ class SimulationRunOut(BaseModel):
     triggered_by: str
     status: str
     event_log: list[SimulationEventEntry] = Field(default_factory=list)
+    created_at: datetime
+    created_by: str = "n/a"
+    article_categories: list[str] = Field(default_factory=list)
+    temperature_contribution: list[TemperatureContributionOut] = Field(default_factory=list)
+    queue_position: int | None = None
     started_at: datetime
     finished_at: datetime | None = None
 

@@ -668,6 +668,8 @@ class ProfileSyncManager:
                         target_orders INTEGER NOT NULL CHECK (target_orders > 0),
                         average_order_lines INTEGER NOT NULL DEFAULT 12 CHECK (average_order_lines >= 1),
                         outlier_exceed_percentage NUMERIC(6, 2) NOT NULL DEFAULT 10.00 CHECK (outlier_exceed_percentage >= 0),
+                        article_categories JSONB NOT NULL DEFAULT '[]'::jsonb,
+                        temperature_contribution JSONB NOT NULL DEFAULT '[]'::jsonb,
                         completed_orders INTEGER NOT NULL DEFAULT 0,
                         failed_orders INTEGER NOT NULL DEFAULT 0,
                         aborted_orders INTEGER NOT NULL DEFAULT 0,
@@ -675,13 +677,37 @@ class ProfileSyncManager:
                         existing_customers_reused INTEGER NOT NULL DEFAULT 0,
                         timeslot_adjustments INTEGER NOT NULL DEFAULT 0,
                         triggered_by VARCHAR(128) NOT NULL DEFAULT 'manual',
+                        created_by VARCHAR(128) NOT NULL DEFAULT 'n/a',
                         status VARCHAR(32) NOT NULL DEFAULT 'queued' CHECK (status IN ('queued', 'running', 'completed', 'failed', 'cancelled')),
                         event_log JSONB NOT NULL DEFAULT '[]'::jsonb,
+                        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
                         started_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
                         finished_at TIMESTAMPTZ
                     );
                     """,
                     "CREATE INDEX IF NOT EXISTS idx_simulation_runs_started_at ON simulation_runs(started_at DESC);",
+                    "ALTER TABLE simulation_runs ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ;",
+                    "UPDATE simulation_runs SET created_at = COALESCE(started_at, NOW()) WHERE created_at IS NULL;",
+                    "ALTER TABLE simulation_runs ALTER COLUMN created_at SET NOT NULL;",
+                    "ALTER TABLE simulation_runs ALTER COLUMN created_at SET DEFAULT NOW();",
+                    "ALTER TABLE simulation_runs ADD COLUMN IF NOT EXISTS created_by VARCHAR(128) NOT NULL DEFAULT 'n/a';",
+                    "ALTER TABLE simulation_runs ADD COLUMN IF NOT EXISTS article_categories JSONB NOT NULL DEFAULT '[]'::jsonb;",
+                    "ALTER TABLE simulation_runs ADD COLUMN IF NOT EXISTS temperature_contribution JSONB NOT NULL DEFAULT '[]'::jsonb;",
+                    "CREATE INDEX IF NOT EXISTS idx_simulation_runs_created_at ON simulation_runs(created_at DESC);",
+                    """
+                    WITH ranked_running AS (
+                        SELECT id,
+                               ROW_NUMBER() OVER (PARTITION BY area_profile_id ORDER BY started_at ASC, created_at ASC) AS rn
+                        FROM simulation_runs
+                        WHERE status = 'running'
+                    )
+                    UPDATE simulation_runs r
+                    SET status = 'queued'
+                    FROM ranked_running rr
+                    WHERE r.id = rr.id AND rr.rn > 1;
+                    """,
+                    "CREATE UNIQUE INDEX IF NOT EXISTS idx_simulation_runs_one_running_per_region ON simulation_runs(area_profile_id) WHERE status = 'running';",
+                    "CREATE INDEX IF NOT EXISTS idx_simulation_runs_queue_order ON simulation_runs(area_profile_id, created_at ASC) WHERE status = 'queued';",
                     "ALTER TABLE area_profiles ADD COLUMN IF NOT EXISTS config_version VARCHAR(32) NOT NULL DEFAULT '1.0';",
                     "ALTER TABLE area_profiles ADD COLUMN IF NOT EXISTS code VARCHAR(64);",
                     "ALTER TABLE area_profiles ADD COLUMN IF NOT EXISTS allowed_cities JSONB NOT NULL DEFAULT '[]'::jsonb;",

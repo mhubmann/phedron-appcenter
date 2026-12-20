@@ -45,8 +45,9 @@ from .schemas import (
     GeoLocationSchema,
     SimulationRunOut,
     SimulationStartRequest,
+    TemperatureContributionOut,
 )
-from .simulation_engine import SimulationManager
+from .simulation_engine import LiveRunState, SimulationManager
 from .telemetry import (
     close_telemetry_forwarder,
     forward_otlp_traces,
@@ -307,96 +308,7 @@ async def get_customer_by_no(
     return _to_customer_out(customer)
 
 
-@app.get("/api/simulations", response_model=list[SimulationRunOut])
-async def list_simulations(
-    limit: int = Query(default=20, ge=1, le=100),
-    _auth: dict[str, Any] = Depends(require_order_manager_operator),
-) -> list[SimulationRunOut]:
-    runs = await db_client.list_simulation_runs(limit=limit)
-
-    output: list[SimulationRunOut] = []
-    for run in runs:
-        live = simulation_manager.get_live_state(run.id)
-        if live is not None:
-            output.append(
-                SimulationRunOut(
-                    id=live.run_id,
-                    area_profile_id=live.area_profile_id,
-                    area_profile_name=live.area_profile_name,
-                    business_profile_id=live.business_profile_id,
-                    business_profile_name=live.business_profile_name,
-                    mode=live.mode,  # type: ignore[arg-type]
-                    concurrency=live.concurrency,
-                    existing_customer_ratio=live.existing_customer_ratio,
-                    target_orders=live.target_orders,
-                    average_order_lines=live.average_order_lines,
-                    outlier_exceed_percentage=live.outlier_exceed_percentage,
-                    completed_orders=live.completed_orders,
-                    failed_orders=live.failed_orders,
-                    aborted_orders=live.aborted_orders,
-                    new_customers_created=live.new_customers_created,
-                    existing_customers_reused=live.existing_customers_reused,
-                    timeslot_adjustments=live.timeslot_adjustments,
-                    triggered_by=live.triggered_by,
-                    status=live.status,
-                    event_log=live.event_log,  # type: ignore[arg-type]
-                    started_at=live.started_at,
-                    finished_at=live.finished_at,
-                )
-            )
-        else:
-            output.append(
-                SimulationRunOut(
-                    id=run.id,
-                    area_profile_id=run.area_profile_id,
-                    area_profile_name=run.area_profile_name,
-                    business_profile_id=run.business_profile_id,
-                    business_profile_name=run.business_profile_name,
-                    mode=run.mode,  # type: ignore[arg-type]
-                    concurrency=run.concurrency,
-                    existing_customer_ratio=run.existing_customer_ratio,
-                    target_orders=run.target_orders,
-                    average_order_lines=run.average_order_lines,
-                    outlier_exceed_percentage=run.outlier_exceed_percentage,
-                    completed_orders=run.completed_orders,
-                    failed_orders=run.failed_orders,
-                    aborted_orders=run.aborted_orders,
-                    new_customers_created=run.new_customers_created,
-                    existing_customers_reused=run.existing_customers_reused,
-                    timeslot_adjustments=run.timeslot_adjustments,
-                    triggered_by=run.triggered_by,
-                    status=run.status,
-                    event_log=run.event_log,  # type: ignore[arg-type]
-                    started_at=run.started_at,  # type: ignore[arg-type]
-                    finished_at=run.finished_at,
-                )
-            )
-    return output
-
-
-@app.post("/api/simulations/start", response_model=SimulationRunOut, status_code=status.HTTP_202_ACCEPTED)
-async def start_simulation(
-    body: SimulationStartRequest,
-    _auth: dict[str, Any] = Depends(require_order_manager_operator),
-) -> SimulationRunOut:
-    # Keep user identity strictly transient; never persist operator PII in PostgreSQL.
-    try:
-        live = await simulation_manager.start_simulation(
-            area_profile_id=body.area_profile_id,
-            business_profile_id=body.business_profile_id,
-            target_orders=body.target_orders,
-            existing_customer_ratio=body.existing_customer_ratio,
-            concurrency=body.concurrency,
-            mode=body.mode,
-            article_categories=body.article_categories,
-            average_order_lines=body.average_order_lines,
-            outlier_exceed_percentage=body.outlier_exceed_percentage,
-            temperature_contribution=body.temperature_contribution,
-            triggered_by="manual",
-        )
-    except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
-
+def _simulation_out_from_live(live: LiveRunState) -> SimulationRunOut:
     return SimulationRunOut(
         id=live.run_id,
         area_profile_id=live.area_profile_id,
@@ -418,47 +330,23 @@ async def start_simulation(
         triggered_by=live.triggered_by,
         status=live.status,
         event_log=live.event_log,  # type: ignore[arg-type]
+        created_at=live.created_at,
+        created_by=live.created_by or "n/a",
+        article_categories=list(live.article_categories or []),
+        temperature_contribution=[
+            TemperatureContributionOut(
+                temperature_class=tc.temperature_class,  # type: ignore[arg-type]
+                contribution_factor=tc.contribution_factor,
+            )
+            for tc in (live.temperature_contribution or [])
+        ],
+        queue_position=simulation_manager.get_queue_position(live.run_id),
         started_at=live.started_at,
         finished_at=live.finished_at,
     )
 
 
-@app.get("/api/simulations/{run_id}", response_model=SimulationRunOut)
-async def get_simulation_status(
-    run_id: UUID,
-    _auth: dict[str, Any] = Depends(require_order_manager_operator),
-) -> SimulationRunOut:
-    live = simulation_manager.get_live_state(run_id)
-    if live is not None:
-        return SimulationRunOut(
-            id=live.run_id,
-            area_profile_id=live.area_profile_id,
-            area_profile_name=live.area_profile_name,
-            business_profile_id=live.business_profile_id,
-            business_profile_name=live.business_profile_name,
-            mode=live.mode,  # type: ignore[arg-type]
-            concurrency=live.concurrency,
-            existing_customer_ratio=live.existing_customer_ratio,
-            target_orders=live.target_orders,
-            average_order_lines=live.average_order_lines,
-            outlier_exceed_percentage=live.outlier_exceed_percentage,
-            completed_orders=live.completed_orders,
-            failed_orders=live.failed_orders,
-            aborted_orders=live.aborted_orders,
-            new_customers_created=live.new_customers_created,
-            existing_customers_reused=live.existing_customers_reused,
-            timeslot_adjustments=live.timeslot_adjustments,
-            triggered_by=live.triggered_by,
-            status=live.status,
-            event_log=live.event_log,  # type: ignore[arg-type]
-            started_at=live.started_at,
-            finished_at=live.finished_at,
-        )
-
-    run = await db_client.get_simulation_run(run_id)
-    if run is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Simulation run not found")
-
+def _simulation_out_from_db(run: Any) -> SimulationRunOut:
     return SimulationRunOut(
         id=run.id,
         area_profile_id=run.area_profile_id,
@@ -480,20 +368,105 @@ async def get_simulation_status(
         triggered_by=run.triggered_by,
         status=run.status,
         event_log=run.event_log,  # type: ignore[arg-type]
+        created_at=run.created_at or run.started_at,  # type: ignore[arg-type]
+        created_by=(run.created_by or "").strip() or "n/a",
+        article_categories=list(run.article_categories or []),
+        temperature_contribution=[
+            TemperatureContributionOut(
+                temperature_class=tc.temperature_class,  # type: ignore[arg-type]
+                contribution_factor=tc.contribution_factor,
+            )
+            for tc in (run.temperature_contribution or [])
+        ],
+        queue_position=simulation_manager.get_queue_position(run.id),
         started_at=run.started_at,  # type: ignore[arg-type]
         finished_at=run.finished_at,
     )
 
 
+@app.get("/api/simulations", response_model=list[SimulationRunOut])
+async def list_simulations(
+    limit: int = Query(default=50, ge=1, le=100),
+    _auth: dict[str, Any] = Depends(require_authenticated_app_user),
+) -> list[SimulationRunOut]:
+    runs = await db_client.list_simulation_runs(limit=limit)
+
+    output: list[SimulationRunOut] = []
+    for run in runs:
+        live = simulation_manager.get_live_state(run.id)
+        if live is not None:
+            output.append(_simulation_out_from_live(live))
+        else:
+            output.append(_simulation_out_from_db(run))
+    return output
+
+
+@app.post("/api/simulations/start", response_model=SimulationRunOut, status_code=status.HTTP_202_ACCEPTED)
+async def start_simulation(
+    body: SimulationStartRequest,
+    auth_ctx: dict[str, Any] = Depends(require_order_manager_operator),
+) -> SimulationRunOut:
+    # Persist strictly the opaque OIDC 'sub' (or 'n/a'); never persist name, email, or username.
+    actor_sub = str(auth_ctx.get("sub") or "n/a").strip() or "n/a"
+    try:
+        live = await simulation_manager.start_simulation(
+            area_profile_id=body.area_profile_id,
+            business_profile_id=body.business_profile_id,
+            target_orders=body.target_orders,
+            existing_customer_ratio=body.existing_customer_ratio,
+            concurrency=body.concurrency,
+            mode=body.mode,
+            article_categories=body.article_categories,
+            average_order_lines=body.average_order_lines,
+            outlier_exceed_percentage=body.outlier_exceed_percentage,
+            temperature_contribution=body.temperature_contribution,
+            triggered_by="manual",
+            created_by=actor_sub,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    return _simulation_out_from_live(live)
+
+
+@app.get("/api/simulations/{run_id}", response_model=SimulationRunOut)
+async def get_simulation_status(
+    run_id: UUID,
+    _auth: dict[str, Any] = Depends(require_authenticated_app_user),
+) -> SimulationRunOut:
+    live = simulation_manager.get_live_state(run_id)
+    if live is not None:
+        return _simulation_out_from_live(live)
+
+    run = await db_client.get_simulation_run(run_id)
+    if run is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Simulation run not found")
+
+    return _simulation_out_from_db(run)
+
+
 @app.post("/api/simulations/{run_id}/cancel")
 async def cancel_simulation(
     run_id: UUID,
-    _auth: dict[str, Any] = Depends(require_order_manager_operator),
+    auth_ctx: dict[str, Any] = Depends(require_authenticated_app_user),
 ) -> dict[str, str]:
-    cancelled = await simulation_manager.cancel_simulation(run_id)
-    if not cancelled:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Active simulation not found")
-    return {"status": "cancelling"}
+    actor_sub = str(auth_ctx.get("sub") or "n/a").strip() or "n/a"
+    is_admin = bool(auth_ctx.get("is_admin"))
+    is_operator = bool(auth_ctx.get("is_operator"))
+    result = await simulation_manager.cancel_simulation(
+        run_id,
+        actor_sub=actor_sub,
+        is_admin=is_admin,
+        is_operator=is_operator,
+    )
+    if result == "not_found":
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Active or queued simulation not found")
+    if result == "forbidden":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only the job owner or a pac-admin user can abort this queued job.",
+        )
+    return {"status": result}
 
 
 @app.get("/api/admin/db/status", response_model=AdminDbStatusOut)

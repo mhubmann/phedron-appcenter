@@ -71,6 +71,7 @@ _TEMP_CLASS_TO_PROTO = {
     "CONTROLLED_ROOM": business_profile_pb2.CONTROLLED_ROOM,
     "DEEP_FROZEN": business_profile_pb2.DEEP_FROZEN,
 }
+_PROTO_TO_TEMP_CLASS = {v: k for k, v in _TEMP_CLASS_TO_PROTO.items()}
 
 _ISIC_DIVISION_TO_PROTO = {
     "ISIC_DIVISION_NAME_UNSPECIFIED": business_profile_pb2.ISIC_DIVISION_NAME_UNSPECIFIED,
@@ -277,11 +278,57 @@ async def _fetch_addresses_map(
     return grouped
 
 
+def _sanitize_created_by(value: object) -> str:
+    raw = str(value).strip() if value is not None else ""
+    if not raw:
+        return "n/a"
+    return raw[:128]
+
+
+def _to_temp_contributions_proto(
+    raw_items: object,
+) -> list[business_profile_pb2.TemperatureContribution]:
+    contributions: list[business_profile_pb2.TemperatureContribution] = []
+    if not isinstance(raw_items, list):
+        return contributions
+    for entry in raw_items:
+        if not isinstance(entry, dict):
+            continue
+        tc_key = str(entry.get("temperature_class") or "").strip().upper()
+        proto_tc = _TEMP_CLASS_TO_PROTO.get(tc_key)
+        if proto_tc is None:
+            continue
+        factor = int(entry.get("contribution_factor") or 0)
+        if factor < 1:
+            continue
+        contributions.append(
+            business_profile_pb2.TemperatureContribution(
+                temperature_class=proto_tc,
+                contribution_factor=min(100, factor),
+            )
+        )
+    return contributions
+
+
 def _to_simulation_run_msg(row: asyncpg.Record) -> phedron_db_pb2.SimulationRunMessage:
     started = row["started_at"]
     started_iso = started.isoformat() if hasattr(started, "isoformat") else str(started)
+    created = row.get("created_at") if "created_at" in row.keys() else started
+    if created is None:
+        created = started
+    created_iso = created.isoformat() if hasattr(created, "isoformat") else str(created)
     finished = row["finished_at"]
     finished_iso = finished.isoformat() if finished is not None and hasattr(finished, "isoformat") else ""
+    raw_categories = row.get("article_categories") if "article_categories" in row.keys() else []
+    categories = [str(c) for c in (raw_categories or [])]
+    raw_temp = (
+        row.get("temperature_contribution")
+        if "temperature_contribution" in row.keys()
+        else []
+    )
+    created_by = _sanitize_created_by(
+        row.get("created_by") if "created_by" in row.keys() else "n/a"
+    )
 
     events = [
         phedron_db_pb2.SimulationEventMessage(
@@ -322,6 +369,10 @@ def _to_simulation_run_msg(row: asyncpg.Record) -> phedron_db_pb2.SimulationRunM
         started_at=started_iso,
         has_finished_at=finished is not None,
         finished_at=finished_iso,
+        created_at=created_iso,
+        created_by=created_by,
+        article_categories=categories,
+        temperature_contribution=_to_temp_contributions_proto(raw_temp),
     )
 
 
@@ -684,36 +735,60 @@ class PhedronDatabaseServicer(phedron_db_pb2_grpc.PhedronDatabaseServiceServicer
 
     async def CreateSimulationRun(self, request, context):
         bp_id = request.business_profile_id if request.has_business_profile_id else None
+        created_by = _sanitize_created_by(request.created_by)
+        categories = [str(c) for c in (request.article_categories or [])]
+        temp_contrib = [
+            {
+                "temperature_class": _PROTO_TO_TEMP_CLASS.get(tc.temperature_class, "AMBIENT"),
+                "contribution_factor": max(1, min(100, int(tc.contribution_factor))),
+            }
+            for tc in (request.temperature_contribution or [])
+            if int(tc.contribution_factor) >= 1
+        ]
         async with self._pool.acquire() as conn:
-            row = await conn.fetchrow(
-                """
-                WITH inserted AS (
-                    INSERT INTO simulation_runs (
-                        area_profile_id, business_profile_id, mode, concurrency,
-                        existing_customer_ratio, target_orders, average_order_lines,
-                        outlier_exceed_percentage, triggered_by, status
-                    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-                    RETURNING *
+            try:
+                row = await conn.fetchrow(
+                    """
+                    WITH inserted AS (
+                        INSERT INTO simulation_runs (
+                            area_profile_id, business_profile_id, mode, concurrency,
+                            existing_customer_ratio, target_orders, average_order_lines,
+                            outlier_exceed_percentage, triggered_by, status,
+                            created_by, article_categories, temperature_contribution
+                        ) VALUES (
+                            $1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
+                            $11, $12::jsonb, $13::jsonb
+                        )
+                        RETURNING *
+                    )
+                    SELECT
+                        i.*,
+                        ap.name AS area_profile_name,
+                        bp.name AS business_profile_name
+                    FROM inserted i
+                    LEFT JOIN area_profiles ap ON ap.id = i.area_profile_id
+                    LEFT JOIN business_profiles bp ON bp.id = i.business_profile_id
+                    """,
+                    request.area_profile_id,
+                    bp_id,
+                    request.mode,
+                    request.concurrency,
+                    request.existing_customer_ratio,
+                    request.target_orders,
+                    request.average_order_lines,
+                    request.outlier_exceed_percentage,
+                    request.triggered_by,
+                    request.status,
+                    created_by,
+                    categories,
+                    temp_contrib,
                 )
-                SELECT
-                    i.*,
-                    ap.name AS area_profile_name,
-                    bp.name AS business_profile_name
-                FROM inserted i
-                LEFT JOIN area_profiles ap ON ap.id = i.area_profile_id
-                LEFT JOIN business_profiles bp ON bp.id = i.business_profile_id
-                """,
-                request.area_profile_id,
-                bp_id,
-                request.mode,
-                request.concurrency,
-                request.existing_customer_ratio,
-                request.target_orders,
-                request.average_order_lines,
-                request.outlier_exceed_percentage,
-                request.triggered_by,
-                request.status,
-            )
+            except asyncpg.UniqueViolationError as exc:
+                await context.abort(
+                    grpc.StatusCode.ALREADY_EXISTS,
+                    f"Another simulation run is already active for region profile {request.area_profile_id}",
+                )
+                raise exc
         return _to_simulation_run_msg(row)
 
     async def UpdateSimulationRunProgress(self, request, context):
@@ -721,6 +796,11 @@ class PhedronDatabaseServicer(phedron_db_pb2_grpc.PhedronDatabaseServiceServicer
         finished_at = (
             datetime.fromisoformat(request.finished_at)
             if request.has_finished_at and request.finished_at
+            else None
+        )
+        started_at = (
+            datetime.fromisoformat(request.started_at)
+            if request.has_started_at and request.started_at
             else None
         )
         events_json = [
@@ -736,31 +816,67 @@ class PhedronDatabaseServicer(phedron_db_pb2_grpc.PhedronDatabaseServiceServicer
             for ev in request.event_log
         ]
         async with self._pool.acquire() as conn:
-            result = await conn.execute(
-                """
-                UPDATE simulation_runs
-                SET completed_orders = $2,
-                    failed_orders = $3,
-                    aborted_orders = $4,
-                    new_customers_created = $5,
-                    existing_customers_reused = $6,
-                    timeslot_adjustments = $7,
-                    status = $8,
-                    event_log = $9::jsonb,
-                    finished_at = $10
-                WHERE id = $1
-                """,
-                run_uuid,
-                request.completed_orders,
-                request.failed_orders,
-                request.aborted_orders,
-                request.new_customers_created,
-                request.existing_customers_reused,
-                request.timeslot_adjustments,
-                request.status,
-                events_json,
-                finished_at,
-            )
+            try:
+                if started_at is not None:
+                    result = await conn.execute(
+                        """
+                        UPDATE simulation_runs
+                        SET completed_orders = $2,
+                            failed_orders = $3,
+                            aborted_orders = $4,
+                            new_customers_created = $5,
+                            existing_customers_reused = $6,
+                            timeslot_adjustments = $7,
+                            status = $8,
+                            event_log = $9::jsonb,
+                            finished_at = $10,
+                            started_at = $11
+                        WHERE id = $1
+                        """,
+                        run_uuid,
+                        request.completed_orders,
+                        request.failed_orders,
+                        request.aborted_orders,
+                        request.new_customers_created,
+                        request.existing_customers_reused,
+                        request.timeslot_adjustments,
+                        request.status,
+                        events_json,
+                        finished_at,
+                        started_at,
+                    )
+                else:
+                    result = await conn.execute(
+                        """
+                        UPDATE simulation_runs
+                        SET completed_orders = $2,
+                            failed_orders = $3,
+                            aborted_orders = $4,
+                            new_customers_created = $5,
+                            existing_customers_reused = $6,
+                            timeslot_adjustments = $7,
+                            status = $8,
+                            event_log = $9::jsonb,
+                            finished_at = $10
+                        WHERE id = $1
+                        """,
+                        run_uuid,
+                        request.completed_orders,
+                        request.failed_orders,
+                        request.aborted_orders,
+                        request.new_customers_created,
+                        request.existing_customers_reused,
+                        request.timeslot_adjustments,
+                        request.status,
+                        events_json,
+                        finished_at,
+                    )
+            except asyncpg.UniqueViolationError as exc:
+                await context.abort(
+                    grpc.StatusCode.FAILED_PRECONDITION,
+                    "Another simulation run is already active for this region profile",
+                )
+                raise exc
         return phedron_db_pb2.UpdateSimulationRunProgressResponse(
             updated=result.endswith("1")
         )
@@ -797,7 +913,7 @@ class PhedronDatabaseServicer(phedron_db_pb2_grpc.PhedronDatabaseServiceServicer
                 FROM simulation_runs r
                 LEFT JOIN area_profiles ap ON ap.id = r.area_profile_id
                 LEFT JOIN business_profiles bp ON bp.id = r.business_profile_id
-                ORDER BY r.started_at DESC
+                ORDER BY r.created_at DESC
                 LIMIT $1
                 """,
                 limit,

@@ -39,6 +39,20 @@ def extract_order_manager_roles(userinfo: dict[str, Any], settings: Settings) ->
     return roles
 
 
+def extract_oidc_sub(userinfo: dict[str, Any]) -> str:
+    """
+    Strictly extract the opaque OIDC subject identifier ('sub').
+    Never falls back to name, given_name, family_name, preferred_username, or email.
+    """
+    raw = userinfo.get("sub")
+    if not isinstance(raw, str):
+        return "n/a"
+    cleaned = raw.strip()
+    if not cleaned:
+        return "n/a"
+    return cleaned[:128]
+
+
 class KeycloakAuthService:
     def __init__(self, settings: Settings, tls_manager: RuntimeTLSManager) -> None:
         self._settings = settings
@@ -176,6 +190,7 @@ class KeycloakAuthService:
             )
 
         return {
+            "sub": extract_oidc_sub(userinfo),
             "userinfo": userinfo,
             "roles": sorted(roles),
             "is_operator": _has_role(roles, self._settings.ORDER_MANAGER_ROLE, self._settings),

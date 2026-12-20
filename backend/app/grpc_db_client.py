@@ -68,6 +68,7 @@ _PROTO_TO_TEMP_CLASS = {
     business_profile_pb2.CONTROLLED_ROOM: "CONTROLLED_ROOM",
     business_profile_pb2.DEEP_FROZEN: "DEEP_FROZEN",
 }
+_TEMP_CLASS_TO_PROTO = {v: k for k, v in _PROTO_TO_TEMP_CLASS.items()}
 
 _PROTO_TO_ISIC_DIVISION = {
     business_profile_pb2.ISIC_DIVISION_NAME_UNSPECIFIED: "ISIC_DIVISION_NAME_UNSPECIFIED",
@@ -233,6 +234,21 @@ def _run_from_proto(msg: phedron_db_pb2.SimulationRunMessage) -> SimulationRunDa
         }
         for ev in msg.event_log
     ]
+    started_dt = datetime.fromisoformat(msg.started_at)
+    created_dt = (
+        datetime.fromisoformat(msg.created_at)
+        if getattr(msg, "created_at", "")
+        else started_dt
+    )
+    raw_created_by = (getattr(msg, "created_by", "") or "").strip()
+    temp_items = [
+        TemperatureContributionData(
+            temperature_class=_PROTO_TO_TEMP_CLASS.get(tc.temperature_class, "AMBIENT"),
+            contribution_factor=int(tc.contribution_factor),
+        )
+        for tc in getattr(msg, "temperature_contribution", [])
+        if int(tc.contribution_factor) >= 1
+    ]
     return SimulationRunData(
         id=UUID(msg.id),
         area_profile_id=msg.area_profile_id,
@@ -254,10 +270,14 @@ def _run_from_proto(msg: phedron_db_pb2.SimulationRunMessage) -> SimulationRunDa
         triggered_by=msg.triggered_by,
         status=msg.status,
         event_log=events,
-        started_at=datetime.fromisoformat(msg.started_at),
+        started_at=started_dt,
         finished_at=datetime.fromisoformat(msg.finished_at)
         if msg.has_finished_at and msg.finished_at
         else None,
+        created_at=created_dt,
+        created_by=raw_created_by or "n/a",
+        article_categories=[str(c) for c in getattr(msg, "article_categories", [])],
+        temperature_contribution=temp_items,
     )
 
 
@@ -546,8 +566,22 @@ class DBGrpcClient:
         outlier_exceed_percentage: float,
         triggered_by: str,
         status: str = "running",
+        created_by: str = "n/a",
+        article_categories: list[str] | None = None,
+        temperature_contribution: list[TemperatureContributionData] | None = None,
     ) -> SimulationRunData:
         stub = self._ensure_stub()
+        safe_created_by = (created_by or "").strip()[:128] or "n/a"
+        proto_temps = [
+            business_profile_pb2.TemperatureContribution(
+                temperature_class=_TEMP_CLASS_TO_PROTO.get(
+                    tc.temperature_class, business_profile_pb2.AMBIENT
+                ),
+                contribution_factor=max(1, min(100, int(tc.contribution_factor))),
+            )
+            for tc in (temperature_contribution or [])
+            if int(tc.contribution_factor) >= 1
+        ]
         resp = await stub.CreateSimulationRun(
             phedron_db_pb2.CreateSimulationRunRequest(
                 area_profile_id=area_profile_id,
@@ -561,6 +595,9 @@ class DBGrpcClient:
                 outlier_exceed_percentage=outlier_exceed_percentage,
                 triggered_by=triggered_by,
                 status=status,
+                created_by=safe_created_by,
+                article_categories=[str(c) for c in (article_categories or [])],
+                temperature_contribution=proto_temps,
             ),
             timeout=self._settings.DB_GRPC_TIMEOUT_SECONDS,
         )
@@ -579,6 +616,7 @@ class DBGrpcClient:
         status: str,
         event_log: list[dict[str, Any]],
         finished_at: datetime | None,
+        started_at: datetime | None = None,
     ) -> bool:
         stub = self._ensure_stub()
         proto_events = [
@@ -607,6 +645,8 @@ class DBGrpcClient:
                 event_log=proto_events,
                 has_finished_at=finished_at is not None,
                 finished_at=finished_at.isoformat() if finished_at is not None else "",
+                has_started_at=started_at is not None,
+                started_at=started_at.isoformat() if started_at is not None else "",
             ),
             timeout=self._settings.DB_GRPC_TIMEOUT_SECONDS,
         )

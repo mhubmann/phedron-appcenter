@@ -49,9 +49,11 @@ interface TempContributionOverrideItem {
 interface OrderManagerPanelProps {
   areaProfiles: AreaProfile[];
   businessProfiles: BusinessProfile[];
+  runs: SimulationRun[];
   activeRun: SimulationRun | null;
   onRunStarted: (run: SimulationRun) => void;
   onRunUpdated: (run: SimulationRun) => void;
+  onRefreshRuns?: () => void;
   canCallApi: boolean;
 }
 
@@ -60,9 +62,11 @@ const CITY_PREVIEW_LIMIT = 40;
 export const OrderManagerPanel: React.FC<OrderManagerPanelProps> = ({
   areaProfiles,
   businessProfiles,
+  runs,
   activeRun,
   onRunStarted,
   onRunUpdated,
+  onRefreshRuns,
   canCallApi,
 }) => {
   const { locale, t, formatNumber } = usePreferences();
@@ -83,6 +87,7 @@ export const OrderManagerPanel: React.FC<OrderManagerPanelProps> = ({
   const [submitting, setSubmitting] = useState(false);
   const [cancelling, setCancelling] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [queueNotice, setQueueNotice] = useState<string | null>(null);
   const [showContractSpec, setShowContractSpec] = useState(false);
   const [showCoverageBrowser, setShowCoverageBrowser] = useState(false);
   const [coverageQuery, setCoverageQuery] = useState('');
@@ -432,6 +437,7 @@ export const OrderManagerPanel: React.FC<OrderManagerPanelProps> = ({
     }
 
     setSubmitting(true);
+    setQueueNotice(null);
 
     try {
       const run = await apiClient.startSimulation({
@@ -450,6 +456,15 @@ export const OrderManagerPanel: React.FC<OrderManagerPanelProps> = ({
             : undefined,
       });
       resetExtendedOptions(selectedBusiness);
+      if (run.status === 'queued') {
+        const pos = run.queue_position ?? selectedRegionQueuedCount + 1;
+        setQueueNotice(
+          t('om.queuedSuccess', {
+            pos: formatNumber(pos),
+            region: run.area_profile_name ?? selectedProfile?.name ?? String(selectedProfileId),
+          })
+        );
+      }
       onRunStarted(run);
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : t('om.err.startFailed'));
@@ -466,6 +481,7 @@ export const OrderManagerPanel: React.FC<OrderManagerPanelProps> = ({
       await apiClient.cancelSimulation(activeRun.id);
       const refreshed = await apiClient.getSimulation(activeRun.id);
       onRunUpdated(refreshed);
+      onRefreshRuns?.();
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : t('om.err.cancelFailed'));
     } finally {
@@ -481,6 +497,13 @@ export const OrderManagerPanel: React.FC<OrderManagerPanelProps> = ({
       ? Math.min(100, Math.round((processedCount / activeRun.target_orders) * 100))
       : 0;
   const isRunning = activeRun?.status === 'running' || activeRun?.status === 'queued';
+
+  const selectedRegionHasActiveRun = runs.some(
+    (r) => r.area_profile_id === selectedProfileId && r.status === 'running'
+  );
+  const selectedRegionQueuedCount = runs.filter(
+    (r) => r.area_profile_id === selectedProfileId && r.status === 'queued'
+  ).length;
 
   const formatRunStatus = (status: string) => {
     const key = `status.${status}` as TranslationKey;
@@ -563,7 +586,6 @@ export const OrderManagerPanel: React.FC<OrderManagerPanelProps> = ({
                   <button
                     type="button"
                     onClick={() => handleCountryFilterChange('ALL')}
-                    disabled={isRunning}
                     className={`rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                       countryFilter === 'ALL'
                         ? 'bg-white dark:bg-[#132232] text-[#070c12] dark:text-white shadow-xs dark:border dark:border-cyan-400/25'
@@ -577,7 +599,6 @@ export const OrderManagerPanel: React.FC<OrderManagerPanelProps> = ({
                       key={group.countryCode}
                       type="button"
                       onClick={() => handleCountryFilterChange(group.countryCode)}
-                      disabled={isRunning}
                       className={`rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                         countryFilter === group.countryCode
                           ? 'bg-white dark:bg-[#132232] text-[#070c12] dark:text-white shadow-xs dark:border dark:border-cyan-400/25'
@@ -602,7 +623,7 @@ export const OrderManagerPanel: React.FC<OrderManagerPanelProps> = ({
                 id="region-profile-select"
                 value={selectedProfileId}
                 onChange={(e) => handleProfileChange(Number(e.target.value))}
-                disabled={areaProfiles.length === 0 || isRunning}
+                disabled={areaProfiles.length === 0}
                 className="w-full rounded-lg border border-slate-300 dark:border-[#1f3448] bg-white dark:bg-[#060a0f] px-3 py-2 text-sm text-[#070c12] dark:text-white focus:border-cyan-600 dark:focus:border-cyan-400 focus:outline-none disabled:bg-slate-100 dark:disabled:bg-[#101b27]"
               >
                 {areaProfiles.length === 0 ? (
@@ -737,7 +758,6 @@ export const OrderManagerPanel: React.FC<OrderManagerPanelProps> = ({
                   <button
                     type="button"
                     onClick={() => handleDivisionFilterChange('ALL')}
-                    disabled={isRunning}
                     className={`rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                       divisionFilter === 'ALL'
                         ? 'bg-white dark:bg-[#132232] text-[#070c12] dark:text-white shadow-xs dark:border dark:border-cyan-400/25'
@@ -751,7 +771,6 @@ export const OrderManagerPanel: React.FC<OrderManagerPanelProps> = ({
                       key={group.divisionKey}
                       type="button"
                       onClick={() => handleDivisionFilterChange(group.divisionKey)}
-                      disabled={isRunning}
                       className={`rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                         divisionFilter === group.divisionKey
                           ? 'bg-white dark:bg-[#132232] text-[#070c12] dark:text-white shadow-xs dark:border dark:border-cyan-400/25'
@@ -776,7 +795,7 @@ export const OrderManagerPanel: React.FC<OrderManagerPanelProps> = ({
                 id="business-profile-select"
                 value={selectedBusinessId}
                 onChange={(e) => setSelectedBusinessId(Number(e.target.value))}
-                disabled={businessProfiles.length === 0 || isRunning}
+                disabled={businessProfiles.length === 0}
                 className="w-full rounded-lg border border-slate-300 dark:border-[#1f3448] bg-white dark:bg-[#060a0f] px-3 py-2 text-sm text-[#070c12] dark:text-white focus:border-cyan-600 dark:focus:border-cyan-400 focus:outline-none disabled:bg-slate-100 dark:disabled:bg-[#101b27]"
               >
                 {businessProfiles.length === 0 ? (
@@ -934,7 +953,6 @@ export const OrderManagerPanel: React.FC<OrderManagerPanelProps> = ({
                           <button
                             type="button"
                             onClick={() => resetExtendedOptions(selectedBusiness)}
-                            disabled={isRunning}
                             className="inline-flex items-center gap-1 text-[11px] font-medium text-cyan-700 dark:text-cyan-300 hover:text-cyan-900 dark:hover:text-cyan-200 disabled:opacity-50 whitespace-nowrap shrink-0"
                           >
                             <RotateCcw className="h-3 w-3" aria-hidden="true" />
@@ -980,7 +998,6 @@ export const OrderManagerPanel: React.FC<OrderManagerPanelProps> = ({
                               <button
                                 type="button"
                                 onClick={() => toggleCategoryEnabled(cat.name)}
-                                disabled={isRunning}
                                 aria-pressed={cat.enabled}
                                 aria-label={
                                   cat.enabled
@@ -1035,7 +1052,6 @@ export const OrderManagerPanel: React.FC<OrderManagerPanelProps> = ({
                             step={1}
                             value={avgOrderLinesDraft}
                             onChange={(e) => setAvgOrderLinesDraft(e.target.value)}
-                            disabled={isRunning}
                             className={`w-full rounded-md border bg-white dark:bg-[#0b121b] px-2.5 py-1.5 text-xs font-mono tabular-nums text-[#070c12] dark:text-white focus:outline-none disabled:bg-slate-100 dark:disabled:bg-[#101b27] ${
                               isAvgLinesValid
                                 ? 'border-slate-300 dark:border-[#1f3448] focus:border-cyan-600 dark:focus:border-cyan-400'
@@ -1074,7 +1090,6 @@ export const OrderManagerPanel: React.FC<OrderManagerPanelProps> = ({
                             step="any"
                             value={outlierExceedDraft}
                             onChange={(e) => setOutlierExceedDraft(e.target.value)}
-                            disabled={isRunning}
                             className={`w-full rounded-md border bg-white dark:bg-[#0b121b] px-2.5 py-1.5 text-xs font-mono tabular-nums text-[#070c12] dark:text-white focus:outline-none disabled:bg-slate-100 dark:disabled:bg-[#101b27] ${
                               isOutlierPctValid
                                 ? 'border-slate-300 dark:border-[#1f3448] focus:border-cyan-600 dark:focus:border-cyan-400'
@@ -1169,7 +1184,7 @@ export const OrderManagerPanel: React.FC<OrderManagerPanelProps> = ({
                                         onChange={(e) =>
                                           updateTempFactor(tc.temperature_class, e.target.value)
                                         }
-                                        disabled={isRunning || !tc.enabled}
+                                        disabled={!tc.enabled}
                                         className={`w-16 rounded-md border bg-slate-50 dark:bg-[#060a0f] py-1 ps-2 pe-5 text-end font-mono text-xs tabular-nums text-[#070c12] dark:text-white focus:outline-none disabled:bg-slate-100 dark:disabled:bg-[#101b27] disabled:text-slate-400 dark:disabled:text-slate-500 ${
                                           rowValid
                                             ? 'border-slate-300 dark:border-[#1f3448] focus:border-cyan-600 dark:focus:border-cyan-400'
@@ -1183,7 +1198,6 @@ export const OrderManagerPanel: React.FC<OrderManagerPanelProps> = ({
                                     <button
                                       type="button"
                                       onClick={() => toggleTempEnabled(tc.temperature_class)}
-                                      disabled={isRunning}
                                       aria-pressed={tc.enabled}
                                       aria-label={
                                         tc.enabled
@@ -1257,7 +1271,7 @@ export const OrderManagerPanel: React.FC<OrderManagerPanelProps> = ({
               max={maxOrders ?? undefined}
               value={targetOrders}
               onChange={(e) => setTargetOrders(Number(e.target.value))}
-              disabled={isRunning || maxOrders === 0}
+              disabled={maxOrders === 0}
               className="w-full rounded-lg border border-slate-300 dark:border-[#1f3448] bg-white dark:bg-[#060a0f] px-3 py-2 text-sm font-mono tabular-nums text-[#070c12] dark:text-white focus:border-cyan-600 dark:focus:border-cyan-400 focus:outline-none disabled:bg-slate-100 dark:disabled:bg-[#101b27]"
             />
           </div>
@@ -1283,7 +1297,6 @@ export const OrderManagerPanel: React.FC<OrderManagerPanelProps> = ({
               step={1}
               value={concurrency}
               onChange={(e) => setConcurrency(Number(e.target.value))}
-              disabled={isRunning}
               className="w-full accent-cyan-600 dark:accent-cyan-400"
             />
             <div className="flex items-center justify-between text-[11px] font-mono tabular-nums text-slate-400 dark:text-slate-400">
@@ -1316,7 +1329,6 @@ export const OrderManagerPanel: React.FC<OrderManagerPanelProps> = ({
               step={1}
               value={existingCustomerPct}
               onChange={(e) => setExistingCustomerPct(Number(e.target.value))}
-              disabled={isRunning}
               className="w-full accent-cyan-600 dark:accent-cyan-400"
             />
             <p className="text-[11px] leading-relaxed text-slate-500 dark:text-slate-400">
@@ -1332,7 +1344,6 @@ export const OrderManagerPanel: React.FC<OrderManagerPanelProps> = ({
               <button
                 type="button"
                 onClick={() => setMode('fast')}
-                disabled={isRunning}
                 className={`rounded-md px-2.5 py-2 text-xs font-medium transition-colors whitespace-nowrap ${
                   mode === 'fast'
                     ? 'bg-white dark:bg-[#132232] text-[#070c12] dark:text-white shadow-xs dark:border dark:border-cyan-400/25'
@@ -1344,7 +1355,6 @@ export const OrderManagerPanel: React.FC<OrderManagerPanelProps> = ({
               <button
                 type="button"
                 onClick={() => setMode('normal')}
-                disabled={isRunning}
                 className={`rounded-md px-2.5 py-2 text-xs font-medium transition-colors whitespace-nowrap ${
                   mode === 'normal'
                     ? 'bg-white dark:bg-[#132232] text-[#070c12] dark:text-white shadow-xs dark:border dark:border-cyan-400/25'
@@ -1356,7 +1366,6 @@ export const OrderManagerPanel: React.FC<OrderManagerPanelProps> = ({
               <button
                 type="button"
                 onClick={() => setMode('slow')}
-                disabled={isRunning}
                 className={`rounded-md px-2.5 py-2 text-xs font-medium transition-colors whitespace-nowrap ${
                   mode === 'slow'
                     ? 'bg-white dark:bg-[#132232] text-[#070c12] dark:text-white shadow-xs dark:border dark:border-cyan-400/25'
@@ -1369,18 +1378,29 @@ export const OrderManagerPanel: React.FC<OrderManagerPanelProps> = ({
           </div>
 
           <div className="flex items-center gap-3 pt-2">
-            <button
-              type="submit"
-              disabled={!canCallApi || submitting || isRunning || areaProfiles.length === 0 || maxOrders === 0}
-              className="inline-flex flex-1 items-center justify-center gap-2 rounded-lg bg-[#070c12] dark:bg-cyan-400 px-4 py-2.5 text-sm font-semibold text-white dark:text-[#050a0f] hover:bg-[#111c29] dark:hover:bg-cyan-300 transition-colors disabled:cursor-not-allowed disabled:bg-slate-300 dark:disabled:bg-slate-800 dark:disabled:text-slate-500 whitespace-nowrap"
-            >
-              <Play className="h-4 w-4 rtl:rotate-180" aria-hidden="true" />
-              {submitting
-                ? t('om.starting')
-                : isRunning
-                  ? t('om.simulationRunning')
-                  : t('om.startSimulation')}
-            </button>
+            <div className="relative flex-1">
+              <button
+                type="submit"
+                disabled={!canCallApi || submitting || areaProfiles.length === 0 || maxOrders === 0}
+                className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-[#070c12] dark:bg-cyan-400 px-4 py-2.5 text-sm font-semibold text-white dark:text-[#050a0f] hover:bg-[#111c29] dark:hover:bg-cyan-300 transition-colors disabled:cursor-not-allowed disabled:bg-slate-300 dark:disabled:bg-slate-800 dark:disabled:text-slate-500 whitespace-nowrap"
+              >
+                <Play className="h-4 w-4 rtl:rotate-180" aria-hidden="true" />
+                {submitting
+                  ? t('om.starting')
+                  : selectedRegionHasActiveRun
+                    ? t('om.queueSimulation')
+                    : t('om.startSimulation')}
+              </button>
+              {selectedRegionQueuedCount > 0 && (
+                <span
+                  aria-label={t('om.queuedBadgeTitle', { count: formatNumber(selectedRegionQueuedCount) })}
+                  title={t('om.queuedBadgeTitle', { count: formatNumber(selectedRegionQueuedCount) })}
+                  className="pointer-events-none absolute -top-2 -end-2 flex h-5 min-w-[20px] items-center justify-center rounded-full bg-amber-500 px-1.5 font-mono text-[11px] font-bold leading-none tabular-nums text-[#050a0f] shadow-sm ring-2 ring-white dark:ring-[#0b121b]"
+                >
+                  {formatNumber(selectedRegionQueuedCount)}
+                </span>
+              )}
+            </div>
 
             {isRunning && (
               <button
@@ -1394,6 +1414,21 @@ export const OrderManagerPanel: React.FC<OrderManagerPanelProps> = ({
               </button>
             )}
           </div>
+
+          {selectedRegionHasActiveRun && (
+            <p className="text-[11px] leading-relaxed text-amber-700 dark:text-amber-300">
+              {t('om.queuedNotice')}
+            </p>
+          )}
+
+          {queueNotice && (
+            <p
+              role="status"
+              className="rounded-lg border border-amber-300 dark:border-amber-800/70 bg-amber-50 dark:bg-amber-950/40 px-3 py-2 text-xs text-amber-900 dark:text-amber-200"
+            >
+              {queueNotice}
+            </p>
+          )}
 
           {!canCallApi && (
             <p className="text-xs text-amber-700 dark:text-amber-400">{t('om.configureApiNotice')}</p>
