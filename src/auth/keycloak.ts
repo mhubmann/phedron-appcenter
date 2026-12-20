@@ -2,6 +2,7 @@ import { App as CapacitorApp, type URLOpenListenerEvent } from '@capacitor/app';
 import { Browser } from '@capacitor/browser';
 import { getRuntimeConfig, isKeycloakConfigured, type RuntimeEnv } from '../config/runtime';
 import type { AuthUser, TransientPermissions } from '../types/api';
+import { reportBackendDisconnected } from '../utils/connectionStatus';
 import {
   clearBiometricVault,
   enrollOfflineTokenWithBiometrics,
@@ -175,13 +176,19 @@ async function fetchTransientUserInfo(
   cfg: RuntimeEnv
 ): Promise<{ user: AuthUser; permissions: TransientPermissions }> {
   const { userinfoUrl } = getEndpoints(cfg);
-  const response = await fetch(userinfoUrl, {
-    method: 'GET',
-    headers: {
-      Authorization: `Bearer ${accessToken}`,
-      Accept: 'application/json',
-    },
-  });
+  let response: Response;
+  try {
+    response = await fetch(userinfoUrl, {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        Accept: 'application/json',
+      },
+    });
+  } catch (err) {
+    reportBackendDisconnected(err instanceof Error ? err.message : 'Network error');
+    throw err;
+  }
 
   if (!response.ok) {
     throw new Error(`Keycloak UserInfo query failed (${response.status}).`);
@@ -366,11 +373,18 @@ async function completeOAuthCodeCallback(url: URL, cfg: RuntimeEnv): Promise<Aut
     code_verifier: verifier,
   });
 
-  const tokenResp = await fetch(tokenUrl, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: body.toString(),
-  });
+  let tokenResp: Response;
+  try {
+    tokenResp = await fetch(tokenUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: body.toString(),
+    });
+  } catch (err) {
+    reportBackendDisconnected(err instanceof Error ? err.message : 'Network error');
+    clearAuthSession();
+    throw err;
+  }
 
   if (!tokenResp.ok) {
     clearAuthSession();
@@ -477,7 +491,10 @@ export async function refreshKeycloakToken(): Promise<string | null> {
         permissions,
       };
       return data.access_token;
-    } catch {
+    } catch (err) {
+      if (err instanceof TypeError) {
+        reportBackendDisconnected(err.message);
+      }
       clearAuthSession();
       return null;
     } finally {
@@ -545,11 +562,17 @@ export async function unlockSessionWithBiometrics(promptStrings: {
     refresh_token: unlocked.refreshToken,
   });
 
-  const response = await fetch(tokenUrl, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: body.toString(),
-  });
+  let response: Response;
+  try {
+    response = await fetch(tokenUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: body.toString(),
+    });
+  } catch (err) {
+    reportBackendDisconnected(err instanceof Error ? err.message : 'Network error');
+    throw err;
+  }
 
   if (response.status === 400 || response.status === 401) {
     await clearBiometricVault();

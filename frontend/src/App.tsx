@@ -30,9 +30,12 @@ import { PhedronHeroLogo, PhedronMark, PhedronWireframeBackdrop } from './compon
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { RunHistoryView } from './components/RunHistoryView';
 import { UserMenu } from './components/UserMenu';
+import { ServerDisconnectIcon } from './components/icons/ServerDisconnectIcon';
 import { getRuntimeConfig } from './config/runtime';
 import { usePreferences } from './contexts/PreferencesContext';
+import { useConnectionStatus } from './hooks/useConnectionStatus';
 import { flushTelemetryQueue } from './telemetry/otel';
+import { checkBackendHealth } from './utils/connectionStatus';
 import type {
   AreaProfile,
   Article,
@@ -80,6 +83,8 @@ export default function App() {
   const [dataError, setDataError] = useState<string | null>(null);
 
   const runtimeCfg = getRuntimeConfig();
+  const { browserOnline, backendState } = useConnectionStatus();
+  const isDisconnected = !browserOnline || (Boolean(runtimeCfg.API_BASE_URL) && backendState === 'disconnected');
 
   const clearTransientWorkspace = useCallback(() => {
     setUser(null);
@@ -169,6 +174,11 @@ export default function App() {
       mounted = false;
     };
   }, [applyAuthResult]);
+
+  useEffect(() => {
+    if (!runtimeCfg.API_BASE_URL) return;
+    void checkBackendHealth();
+  }, [runtimeCfg.API_BASE_URL]);
 
   useEffect(() => {
     if (!authenticated || !keycloakConfigured) return;
@@ -757,8 +767,18 @@ export default function App() {
         )}
 
         {dataError && (
-          <div className="rounded-xl border border-amber-300 dark:border-amber-900/60 bg-amber-50 dark:bg-amber-950/40 px-4 py-3 text-sm text-amber-900 dark:text-amber-200">
-            {t('auth.backendNotice', { error: dataError })}
+          <div
+            role="alert"
+            className={`rounded-xl border px-4 py-3 text-sm flex items-center gap-3 ${
+              isDisconnected
+                ? 'border-red-300 dark:border-red-900/70 bg-red-50 dark:bg-red-950/40 text-red-900 dark:text-red-200'
+                : 'border-amber-300 dark:border-amber-900/60 bg-amber-50 dark:bg-amber-950/40 text-amber-900 dark:text-amber-200'
+            }`}
+          >
+            {isDisconnected && (
+              <ServerDisconnectIcon className="h-6 w-6 shrink-0 text-red-700 dark:text-red-300" />
+            )}
+            <span>{t('auth.backendNotice', { error: dataError })}</span>
           </div>
         )}
 
@@ -839,7 +859,15 @@ export default function App() {
         )}
       </main>
 
-      <OfflineIndicator />
+      <OfflineIndicator
+        onReconnect={() => {
+          if (authenticated && hasOperatorPermission && runtimeCfg.API_BASE_URL) {
+            void loadWorkspaceData();
+          } else {
+            setDataError(null);
+          }
+        }}
+      />
     </div>
   );
 }

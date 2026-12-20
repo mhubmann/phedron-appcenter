@@ -403,4 +403,12 @@ OTEL_ENABLED=true docker compose --profile observability up -d
 
 Customize upstream export (Tempo, Jaeger, or SaaS OTLP/HTTP) in `otel/otel-collector-config.yaml` and supply collector auth headers server-side via `OTEL_EXPORTER_OTLP_HEADERS` or `OTEL_EXPORTER_OTLP_HEADERS_FILE` (`/run/secrets/otel_exporter_otlp_headers`).
 
+---
+
+## 10. UI Icon Standard & Server Disconnected Indicator
+
+- **Approved Icon Sources (Commercial-Use Safe):** All UI icons are bundled locally from a small set of packaged sources so the UX stays visually uniform and reliable offline: `lucide-react` (**ISC License**) for standard UI controls, and **SVG Repo — Modern UI Icons** by Templarian (**Public Domain / PD License**) for specialized infrastructure glyphs (registered in `frontend/src/assets/icons/README.md`). Icons are never hotlinked at runtime.
+- **Server Disconnected State:** When the browser goes offline or backend/service requests fail with a network error or gateway outage (`502`/`503`/`504`), the PWA displays a localized **Server Disconnected** notice accompanied by the locally bundled SVG Repo `#370383` (`network-server-disconnect`) icon, automatically re-probes `GET /health` every 15 seconds while online, and offers a manual **Retry** button that refreshes workspace data on recovery.
+
+
 

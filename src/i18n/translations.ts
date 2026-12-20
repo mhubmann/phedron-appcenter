@@ -57,6 +57,10 @@ const enUS = {
   'pwa.iosStep2': '2. Select Add to Home Screen to install Phedron Order Hub.',
   'pwa.close': 'Close',
   'offline.banner': 'Offline Mode — Cached shell active, API calls paused.',
+  'offline.title': 'Server Disconnected',
+  'offline.backendDisconnected': 'Unable to reach the backend service. Check your connection or retry.',
+  'offline.retry': 'Retry',
+  'offline.checking': 'Checking...',
 
   // App Hub
   'hub.kicker': 'Phedron Operations Platform · External OMS Integration',
@@ -507,6 +511,10 @@ const esES: TranslationDict = {
   'pwa.iosStep2': '2. Seleccione Añadir a pantalla de inicio para instalar Phedron Order Hub.',
   'pwa.close': 'Cerrar',
   'offline.banner': 'Modo sin conexión — Caché activa, llamadas API pausadas.',
+  'offline.title': 'Servidor desconectado',
+  'offline.backendDisconnected': 'No se puede conectar con el servicio backend. Verifique su conexión o reintente.',
+  'offline.retry': 'Reintentar',
+  'offline.checking': 'Comprobando...',
 
   'hub.kicker': 'Plataforma Operativa Phedron · Integración OMS Externa',
   'hub.title': 'Centro de Simulación y Pedidos',
@@ -945,6 +953,10 @@ const deAT: TranslationDict = {
   'pwa.iosStep2': '2. Wählen Sie „Zum Home-Bildschirm“, um Phedron Order Hub zu installieren.',
   'pwa.close': 'Schließen',
   'offline.banner': 'Offlinemodus — Zwischengespeicherte Oberfläche aktiv, API-Aufrufe pausiert.',
+  'offline.title': 'Serververbindung getrennt',
+  'offline.backendDisconnected': 'Der Backend-Dienst ist nicht erreichbar. Prüfen Sie die Verbindung oder versuchen Sie es erneut.',
+  'offline.retry': 'Erneut versuchen',
+  'offline.checking': 'Prüfung...',
 
   'hub.kicker': 'Phedron Betriebsplattform · Externe OMS-Integration',
   'hub.title': 'Simulations- & Auftragszentrum',
@@ -1383,6 +1395,10 @@ const jaJP: TranslationDict = {
   'pwa.iosStep2': '2. 「ホーム画面に追加」を選択して Phedron Order Hub をインストールします。',
   'pwa.close': '閉じる',
   'offline.banner': 'オフラインモード — キャッシュ済みシェルが有効、API 呼び出しは一時停止中です。',
+  'offline.title': 'サーバー未接続',
+  'offline.backendDisconnected': 'バックエンドサービスに接続できません。接続を確認して再試行してください。',
+  'offline.retry': '再試行',
+  'offline.checking': '確認中...',
 
   'hub.kicker': 'Phedron 運用プラットフォーム · 外部 OMS 連携',
   'hub.title': 'シミュレーション・注文運用ハブ',
@@ -1814,6 +1830,10 @@ const heIL: TranslationDict = {
   'pwa.iosStep2': '2. בחר "הוסף למסך הבית" כדי להתקין את Phedron Order Hub.',
   'pwa.close': 'סגירה',
   'offline.banner': 'מצב לא מקוון — מעטפת שמורה פעילה, קריאות API מושהות.',
+  'offline.title': 'השרת מנותק',
+  'offline.backendDisconnected': 'לא ניתן להתחבר לשירות ה-Backend. בדוק את החיבור או נסה שוב.',
+  'offline.retry': 'נסה שוב',
+  'offline.checking': 'בודק...',
 
   'hub.kicker': 'פלטפורמת התפעול Phedron · אינטגרציית OMS חיצונית',
   'hub.title': 'מרכז סימולציה ותפעול הזמנות',

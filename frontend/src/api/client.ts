@@ -5,6 +5,11 @@ import {
   shouldPropagateTraceHeader,
   startClientSpan,
 } from '../telemetry/otel';
+import {
+  isDisconnectionStatus,
+  reportBackendConnected,
+  reportBackendDisconnected,
+} from '../utils/connectionStatus';
 import type {
   AdminDbInitRequest,
   AdminDbInitResult,
@@ -73,6 +78,12 @@ async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
       span.setAttribute('phedron.trace_id', serverTraceId);
     }
 
+    if (isDisconnectionStatus(response.status)) {
+      reportBackendDisconnected(`HTTP ${response.status}`);
+    } else {
+      reportBackendConnected();
+    }
+
     if (!response.ok) {
       const text = await response.text();
       span.end('error', `HTTP ${response.status}`);
@@ -84,6 +95,7 @@ async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
   } catch (err) {
     if (!(err instanceof ApiError)) {
       const message = err instanceof Error ? err.message : 'Network error';
+      reportBackendDisconnected(message);
       span.recordError(message);
       span.end('error', message);
     }
