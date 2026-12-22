@@ -41,13 +41,24 @@ def test_sanitize_origin_route_and_tenant_claim() -> None:
     assert extract_tenant_claim({}, {"org_id": ["org-7"]}) == "org-7"
 
 
-def test_enumeration_detector_triggers_once_per_window() -> None:
+def test_enumeration_detector_triggers_once_per_window(monkeypatch) -> None:
+    import app.security as security_mod
+
+    now = 5.0  # Simulate freshly booted container with monotonic uptime < window_seconds
+    monkeypatch.setattr(security_mod.time, "monotonic", lambda: now)
+
     detector = EnumerationDetector(threshold=3, window_seconds=60)
     assert detector.record_not_found("198.51.100.5", "sub-1") is False
     assert detector.record_not_found("198.51.100.5", "sub-1") is False
     assert detector.record_not_found("198.51.100.5", "sub-1") is True
     # Suppressed within same cooldown window
     assert detector.record_not_found("198.51.100.5", "sub-1") is False
+
+    # Fires again after the cooldown window passes
+    now = 70.0
+    assert detector.record_not_found("198.51.100.5", "sub-1") is False
+    assert detector.record_not_found("198.51.100.5", "sub-1") is False
+    assert detector.record_not_found("198.51.100.5", "sub-1") is True
 
 
 def test_parse_go_duration_seconds() -> None:

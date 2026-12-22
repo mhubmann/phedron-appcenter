@@ -248,8 +248,8 @@ class EnumerationDetector:
             bucket.append(now)
 
             if len(bucket) >= self._threshold:
-                last = self._last_alert.get(key, 0.0)
-                if now - last >= self._window_seconds:
+                last = self._last_alert.get(key)
+                if last is None or now - last >= self._window_seconds:
                     self._last_alert[key] = now
                     return True
         return False
