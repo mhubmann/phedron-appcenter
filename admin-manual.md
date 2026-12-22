@@ -1,8 +1,8 @@
-# Phedron Order Manager & Shopper Simulation Platform — Administrator Guide
+# Phedron Order Manager & Shopper Simulation Platform - Administrator Guide
 
 | Attribute | Value |
 | :--- | :--- |
-| **Document Title** | Phedron Order Manager & Shopper Simulation Platform — Administrator Guide |
+| **Document Title** | Phedron Order Manager & Shopper Simulation Platform - Administrator Guide |
 | **Document Version** | `1.0.0` |
 | **Release Date** | `2026-12-20` |
 | **Audience** | Platform Administrators, System Operators, Security Engineers |
@@ -18,14 +18,14 @@
 - [Overview & Compatibility](#overview--compatibility)
   - [Logical Architecture](#logical-architecture)
   - [Supported Components & Compatibility Matrix](#supported-components--compatibility-matrix)
-- [Part I — Installation Guideline](#part-i--installation-guideline)
+- [Part I - Installation Guideline](#part-i---installation-guideline)
   - [1. Prerequisites & Environment Preparation](#1-prerequisites--environment-preparation)
   - [2. Quick Start Deployment](#2-quick-start-deployment)
   - [3. RHEL / Podman & SELinux Considerations](#3-rhel--podman--selinux-considerations)
   - [4. Kubernetes & Supply-Chain Verification](#4-kubernetes--supply-chain-verification)
   - [5. Initial Database Provisioning](#5-initial-database-provisioning)
   - [6. Mobile Wrapper App Distribution (Android)](#6-mobile-wrapper-app-distribution-android)
-- [Part II — Operational Configuration Guideline](#part-ii--operational-configuration-guideline)
+- [Part II - Operational Configuration Guideline](#part-ii---operational-configuration-guideline)
   - [7. Runtime Configuration & Variables Reference](#7-runtime-configuration--variables-reference)
   - [8. Secrets Management](#8-secrets-management)
   - [9. External OMS Gateway & CloudEvents](#9-external-oms-gateway--cloudevents)
@@ -33,14 +33,14 @@
   - [11. Scheduler & Database Maintenance](#11-scheduler--database-maintenance)
   - [12. Structured Logging & Optional OpenTelemetry](#12-structured-logging--optional-opentelemetry)
   - [13. UI Assets & Connectivity Behavior](#13-ui-assets--connectivity-behavior)
-- [Part III — Security Guideline](#part-iii--security-guideline)
+- [Part III - Security Guideline](#part-iii---security-guideline)
   - [14. Security Baseline & Hardening Checklist](#14-security-baseline--hardening-checklist)
   - [15. How-To: Configure Keycloak (26.8)](#15-how-to-configure-keycloak-268)
   - [16. How-To: Exposure Topology (Load Balancer, Reverse Proxy, or Direct Exposure)](#16-how-to-exposure-topology-load-balancer-reverse-proxy-or-direct-exposure)
   - [17. How-To: TLS 1.3+, mTLS & Certificate Rotation](#17-how-to-tls-13-mtls--certificate-rotation)
   - [18. How-To: Optional CrowdSec Integration](#18-how-to-optional-crowdsec-integration)
   - [19. Application Safeguards & Optional App Attestation](#19-application-safeguards--optional-app-attestation)
-- [Part IV — Reference & Appendices](#part-iv--reference--appendices)
+- [Part IV - Reference & Appendices](#part-iv---reference--appendices)
   - [Appendix A: Troubleshooting Matrix](#appendix-a-troubleshooting-matrix)
   - [Appendix B: Structured Security Event Schema](#appendix-b-structured-security-event-schema)
   - [Document Revision History](#document-revision-history)
@@ -73,11 +73,11 @@ The Phedron Order Manager & Shopper Simulation Platform is delivered as a set of
 | **Android Wrapper** | Android API 24+ (target SDK 36) | Distributed privately via Google Play Internal/Closed Testing or Managed Google Play. |
 | **CrowdSec (Optional)** | CrowdSec Local API v1 (`/v1/decisions/stream`) | Fail-open integration; not required for core operation. |
 
-> **Warning — Keycloak Version Compatibility:** This platform is explicitly validated against **Keycloak 26.8**. System behavior with earlier Keycloak versions is unverified and may result in authentication failures, missing UserInfo role claims, or incompatible offline-session lifecycle handling. Upgrading to Keycloak 26.8 is strongly recommended before production rollout.
+> **Warning - Keycloak Version Compatibility:** This platform is explicitly validated against **Keycloak 26.8**. System behavior with earlier Keycloak versions is unverified and may result in authentication failures, missing UserInfo role claims, or incompatible offline-session lifecycle handling. Upgrading to Keycloak 26.8 is strongly recommended before production rollout.
 
 ---
 
-## Part I — Installation Guideline
+## Part I - Installation Guideline
 
 ### 1. Prerequisites & Environment Preparation
 
@@ -161,7 +161,7 @@ On a fresh installation, schema tables and JSON profiles are synchronized automa
 2. Open the **Admin** section and confirm the database reports a **virgin** state (`0` rows in `articles`, `customers`, and `simulation_runs`).
 3. Run **DB Init**. Master articles are ingested atomically from `ARTICLES_INGEST_FILE` (`/etc/phedron/config/articles/articles.json`). Customer tables intentionally remain empty and are populated dynamically as simulations run.
 
-> **Warning — Destructive Re-Initialization Guard:** Running **DB Init** against a non-empty database is blocked by default. Forced re-initialization requires explicit confirmation (`REINIT-DATABASE`) and is rejected with HTTP `409 Conflict` if any simulation is currently queued or running.
+> **Warning - Destructive Re-Initialization Guard:** Running **DB Init** against a non-empty database is blocked by default. Forced re-initialization requires explicit confirmation (`REINIT-DATABASE`) and is rejected with HTTP `409 Conflict` if any simulation is currently queued or running.
 
 ### 6. Mobile Wrapper App Distribution (Android)
 
@@ -169,7 +169,7 @@ Alongside the browser PWA, an optional **Capacitor Android wrapper** (`com.phedr
 
 - **Key difference from browser PWA:** Uses Chrome Custom Tabs for OIDC PKCE login with deep-link callback (`com.phedron.orderhub://oauth2redirect`), stores rotated offline refresh tokens solely inside an encrypted hardware-backed vault (excluded from Android cloud backups), and disables cleartext HTTP traffic in release builds.
 
-> **Warning — Non-Public Distribution:** Do **not** publish the wrapper app to the open Google Play **Production** track while access is restricted to authorized personnel. Upload signed `.aab` bundles exclusively to **Internal Testing**, **Closed Testing** (strict tester email / Google Group allowlist), or **Managed Google Play Private App** distribution.
+> **Warning - Non-Public Distribution:** Do **not** publish the wrapper app to the open Google Play **Production** track while access is restricted to authorized personnel. Upload signed `.aab` bundles exclusively to **Internal Testing**, **Closed Testing** (strict tester email / Google Group allowlist), or **Managed Google Play Private App** distribution.
 
 **Build & CI Workflow:**
 - Local build:
@@ -186,7 +186,7 @@ Alongside the browser PWA, an optional **Capacitor Android wrapper** (`com.phedr
 
 ---
 
-## Part II — Operational Configuration Guideline
+## Part II - Operational Configuration Guideline
 
 ### 7. Runtime Configuration & Variables Reference
 
@@ -316,6 +316,28 @@ Administrators with `pac-admin` can reclaim storage from the **Admin** console b
 - **Preserved:** Master data tables (region profiles, business profiles, catalog articles) are never modified or truncated.
 - **Space reclamation:** Runs `VACUUM ANALYZE` on operational tables after commit.
 
+#### Hybrid Collision Handling & Idempotency
+
+Simultaneous simulation start intents targeting the same region profile (`region:<area_profile_id>`) are coordinated by a tiered concurrency control layer with per-request policy selection (`collision_policy`) and client-supplied idempotency keys (`idempotency_key` or `X-Idempotency-Key` header):
+
+- **`queue` (`COLLISION_POLICY_QUEUE`, default):** Holds concurrent triggers sequentially in arrival order up to the lock deadline (`COLLISION_QUEUE_DEADLINE_SECONDS`, returning HTTP `504` / gRPC `DEADLINE_EXCEEDED` on expiry) and enqueues additional intents behind an active regional run in FIFO order.
+- **`single_winner` (`COLLISION_POLICY_SINGLE_WINNER`):** Allows only the first call to execute; rejects concurrent triggers immediately with HTTP `409 Conflict` (`X-Collision-Policy: single_winner`, gRPC `ABORTED`/`ALREADY_EXISTS`) or returns the cached run for matching scoped idempotency retries.
+- **Tier 1 (In-Memory):** Default zero-dependency coordination for single-replica deployments using a ref-counted keyed mutex registry (cleaned up automatically when `refCount == 0`) and an ephemeral TTL store.
+- **Tier 2 (Redis / Valkey / Dragonfly):** Activated automatically when `REDIS_URL` (or `REDIS_URL_FILE` / container secret `/run/secrets/redis_url`) is configured. Uses atomic `SET NX PX`, safe Lua compare-and-delete release, and Pub/Sub unlock wakeups (subscribed before acquisition).
+
+> **Split-brain guard:** When `DEPLOYMENT_REPLICAS > 1` or `COLLISION_REQUIRE_REDIS=true`, startup fails fast if `REDIS_URL` is unset or unreachable. The service never silently falls back to in-memory locking in multi-replica mode.
+
+| Variable | Default | Description |
+| :--- | :--- | :--- |
+| `REDIS_URL` / `REDIS_URL_FILE` | *(empty)* | Redis, Valkey, or Dragonfly connection URL (`redis://`, `rediss://`, or `unix://`). |
+| `DEPLOYMENT_REPLICAS` | `1` | Declared backend replica count; values `> 1` require Redis. |
+| `COLLISION_REQUIRE_REDIS` | `false` | Fail fast at startup when Redis is unset or unreachable. |
+| `COLLISION_DEFAULT_POLICY` | `queue` | Default policy when requests specify `unspecified` (`queue` or `single_winner`). |
+| `COLLISION_LOCK_TTL_SECONDS` | `30.0` | Mandatory safety TTL for distributed and ephemeral locks (`1.0-300.0`). |
+| `COLLISION_QUEUE_DEADLINE_SECONDS` | `10.0` | Maximum wait deadline in `queue` mode (`0.5-120.0`). |
+| `COLLISION_RESULT_TTL_SECONDS` | `5.0` | Short-lived cached response window for `single_winner` (`0.0-300.0`). |
+| `COLLISION_IDEMPOTENCY_TTL_SECONDS` | `300.0` | Deduplication window for scoped `idempotency_key` retries (`0.0-86400.0`). |
+
 ### 12. Structured Logging & Optional OpenTelemetry
 
 #### Container NDJSON Logging (Always Enabled)
@@ -355,7 +377,7 @@ OTEL_ENABLED=true docker compose --profile observability up -d
 
 ---
 
-## Part III — Security Guideline
+## Part III - Security Guideline
 
 ### 14. Security Baseline & Hardening Checklist
 
@@ -367,7 +389,7 @@ Before going live in production, verify each control:
 - [ ] `TRUSTED_PROXY_CIDRS` accurately lists your load balancer / reverse proxy subnets (or remains empty for direct exposure).
 - [ ] Database (`5432`), internal gRPC (`50051`), and OpenTelemetry Collector endpoints are isolated on internal networks only.
 - [ ] Production secrets are stored in Podman/Kubernetes secrets rather than plaintext `.env` files.
-- [ ] Only the opaque OIDC subject identifier (`sub`) — or `"n/a"` if absent — is persisted for job ownership/audit (`created_by`); names, emails, and usernames are never stored in the database or security logs.
+- [ ] Only the opaque OIDC subject identifier (`sub`) - or `"n/a"` if absent - is persisted for job ownership/audit (`created_by`); names, emails, and usernames are never stored in the database or security logs.
 - [ ] Android wrapper (if enabled) is distributed strictly via non-public Google Play tracks.
 
 ### 15. How-To: Configure Keycloak (26.8)
@@ -376,7 +398,7 @@ Before going live in production, verify each control:
 
 1. **Create or select the realm** matching `KEYCLOAK_REALM`.
 2. **Create a public OIDC client** matching `KEYCLOAK_CLIENT_ID`:
-   - **Client authentication:** `Off` (public client — never embed a `client_secret` in the PWA or Android bundle).
+   - **Client authentication:** `Off` (public client - never embed a `client_secret` in the PWA or Android bundle).
    - **Standard flow:** `Enabled` (Authorization Code Flow).
    - **PKCE Code Challenge Method:** Enforce `S256` under **Advanced**.
    - **Direct access grants / Implicit flow:** `Disabled`.
@@ -434,7 +456,7 @@ The API enforces **TLS 1.3+** by default (`TLS_ALLOW_TLS12=false`).
 #### Zero-Restart Server Certificate Rotation
 
 1. Replace `tls.crt` / `tls.key` (or `TLS_EXTRA_CA_BUNDLE`) in the mounted host certificate directory.
-2. Within `TLS_RELOAD_INTERVAL_SECONDS` (default `5.0s`) — or immediately on `SIGHUP` (`podman kill -s HUP <backend-container>`) — the backend validates and swaps the SSL context atomically for new handshakes without dropping active requests.
+2. Within `TLS_RELOAD_INTERVAL_SECONDS` (default `5.0s`) - or immediately on `SIGHUP` (`podman kill -s HUP <backend-container>`) - the backend validates and swaps the SSL context atomically for new handshakes without dropping active requests.
 
 #### Enabling Mutual TLS (mTLS)
 
@@ -475,7 +497,7 @@ CROWDSEC_TIMEOUT_SECONDS=2.0
 CROWDSEC_ENFORCE_IP_BANS=false
 ```
 
-> **Warning — Mobile CGNAT Guidance:** Avoid long-lived IP bans for mobile wrapper users behind carrier-grade NAT (CGNAT). Rely on JWT `sub` (`user`/`sub`/`oidc_sub`) and `tenant` scope bans inside the application wrapper, and keep `CROWDSEC_ENFORCE_IP_BANS=false` unless you operate exclusively on controlled static networks.
+> **Warning - Mobile CGNAT Guidance:** Avoid long-lived IP bans for mobile wrapper users behind carrier-grade NAT (CGNAT). Rely on JWT `sub` (`user`/`sub`/`oidc_sub`) and `tenant` scope bans inside the application wrapper, and keep `CROWDSEC_ENFORCE_IP_BANS=false` unless you operate exclusively on controlled static networks.
 
 #### Step 2: Configure CrowdSec Log Acquisition
 
@@ -514,7 +536,7 @@ Create custom CrowdSec parser/scenarios matching the `event` field (see [Appendi
 
 ---
 
-## Part IV — Reference & Appendices
+## Part IV - Reference & Appendices
 
 ### Appendix A: Troubleshooting Matrix
 

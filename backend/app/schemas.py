@@ -155,6 +155,9 @@ class CustomerOut(BaseModel):
     createdAt: datetime
 
 
+CollisionPolicyLiteral = Literal["unspecified", "queue", "single_winner"]
+
+
 class SimulationStartRequest(BaseModel):
     area_profile_id: int
     business_profile_id: int | None = None
@@ -166,6 +169,14 @@ class SimulationStartRequest(BaseModel):
     average_order_lines: int | None = Field(default=None, ge=1)
     outlier_exceed_percentage: float | None = Field(default=None, ge=0.0)
     temperature_contribution: list[TemperatureContributionOut] | None = None
+    collision_policy: CollisionPolicyLiteral = "unspecified"
+    idempotency_key: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=128,
+        pattern=r"^[A-Za-z0-9._:-]+$",
+    )
+    lock_timeout_seconds: float | None = Field(default=None, ge=0.5, le=120.0)
 
     @model_validator(mode="after")
     def validate_extended_options(self) -> "SimulationStartRequest":
@@ -226,6 +237,8 @@ class SimulationRunOut(BaseModel):
     article_categories: list[str] = Field(default_factory=list)
     temperature_contribution: list[TemperatureContributionOut] = Field(default_factory=list)
     queue_position: int | None = None
+    collision_policy: CollisionPolicyLiteral | None = None
+    deduplicated: bool = False
     started_at: datetime
     finished_at: datetime | None = None
 

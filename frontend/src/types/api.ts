@@ -168,9 +168,13 @@ export interface SimulationRun {
   article_categories?: string[];
   temperature_contribution?: TemperatureContribution[];
   queue_position?: number | null;
+  collision_policy?: CollisionPolicy | null;
+  deduplicated?: boolean;
   started_at: string;
   finished_at: string | null;
 }
+
+export type CollisionPolicy = 'queue' | 'single_winner' | 'unspecified';
 
 export interface SimulationStartRequest {
   area_profile_id: number;
@@ -183,6 +187,9 @@ export interface SimulationStartRequest {
   average_order_lines?: number;
   outlier_exceed_percentage?: number;
   temperature_contribution?: TemperatureContribution[];
+  collision_policy?: CollisionPolicy;
+  idempotency_key?: string;
+  lock_timeout_seconds?: number;
 }
 
 export interface AuthUser {

@@ -133,6 +133,9 @@ export const apiClient = {
   startSimulation: (payload: SimulationStartRequest) =>
     apiFetch<SimulationRun>('/api/simulations/start', {
       method: 'POST',
+      headers: payload.idempotency_key
+        ? { 'X-Idempotency-Key': payload.idempotency_key }
+        : undefined,
       body: JSON.stringify(payload),
     }),
   cancelSimulation: (runId: string) =>

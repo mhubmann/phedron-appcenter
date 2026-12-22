@@ -7,9 +7,15 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Literal
 from uuid import UUID
+from .collision_control import (
+    CollisionConflictError,
+    CollisionPolicy,
+    UnifiedCollisionController,
+    normalize_collision_policy,
+)
 from .config import Settings
 from .customer_service import build_existing_customer_pool, create_new_customer
-from .grpc_db_client import DBGrpcClient
+from .grpc_db_client import DBGrpcClient, SimulationConflictError
 from .models import (
     AreaProfileData,
     ArticleData,
@@ -65,6 +71,7 @@ class LiveRunState:
     finished_at: datetime | None = None
     event_log: list[dict[str, Any]] = field(default_factory=list)
     cancelled: bool = False
+    collision_policy: str = "queue"
 
     def append_event(
         self,
@@ -151,10 +158,14 @@ class SimulationManager:
         settings: Settings,
         oms_client: OMSClient,
         db_client: DBGrpcClient,
+        collision_controller: UnifiedCollisionController | None = None,
     ) -> None:
         self._settings = settings
         self._oms_client = oms_client
         self._db_client = db_client
+        self._collision_controller = collision_controller or UnifiedCollisionController.from_settings(
+            settings
+        )
         self._runs: dict[UUID, LiveRunState] = {}
         self._tasks: dict[UUID, asyncio.Task[None]] = {}
         self._region_locks: dict[int, asyncio.Lock] = {}
@@ -163,6 +174,10 @@ class SimulationManager:
         self._queued_lookup: dict[UUID, _QueuedJobEntry] = {}
         self._state_lock = asyncio.Lock()
         self._scheduler_task: asyncio.Task[None] | None = None
+
+    @property
+    def collision_controller(self) -> UnifiedCollisionController:
+        return self._collision_controller
 
     def _get_region_lock(self, area_profile_id: int) -> asyncio.Lock:
         lock = self._region_locks.get(area_profile_id)
@@ -212,7 +227,51 @@ class SimulationManager:
         temperature_contribution: list[TemperatureContributionOut] | None = None,
         triggered_by: str = "manual",
         created_by: str = "n/a",
+        collision_policy: CollisionPolicy | str | int | None = None,
+        idempotency_key: str | None = None,
+        lock_timeout_seconds: float | None = None,
     ) -> LiveRunState:
+        state, _policy, _dedup = await self.start_simulation_intent(
+            area_profile_id=area_profile_id,
+            business_profile_id=business_profile_id,
+            target_orders=target_orders,
+            existing_customer_ratio=existing_customer_ratio,
+            concurrency=concurrency,
+            mode=mode,
+            article_categories=article_categories,
+            average_order_lines=average_order_lines,
+            outlier_exceed_percentage=outlier_exceed_percentage,
+            temperature_contribution=temperature_contribution,
+            triggered_by=triggered_by,
+            created_by=created_by,
+            collision_policy=collision_policy,
+            idempotency_key=idempotency_key,
+            lock_timeout_seconds=lock_timeout_seconds,
+        )
+        return state
+
+    async def start_simulation_intent(
+        self,
+        *,
+        area_profile_id: int,
+        business_profile_id: int | None = None,
+        target_orders: int,
+        existing_customer_ratio: float,
+        concurrency: int,
+        mode: str,
+        article_categories: list[str] | None = None,
+        average_order_lines: int | None = None,
+        outlier_exceed_percentage: float | None = None,
+        temperature_contribution: list[TemperatureContributionOut] | None = None,
+        triggered_by: str = "manual",
+        created_by: str = "n/a",
+        collision_policy: CollisionPolicy | str | int | None = None,
+        idempotency_key: str | None = None,
+        lock_timeout_seconds: float | None = None,
+    ) -> tuple[LiveRunState, CollisionPolicy, bool]:
+        effective_policy = normalize_collision_policy(
+            collision_policy, default=self._collision_controller.default_policy
+        )
         await self._db_client.sync_profiles()
 
         profile = await self._db_client.get_area_profile(area_profile_id)
@@ -316,85 +375,165 @@ class SimulationManager:
             effective_temp_contributions = list(business_profile.temperature_contribution or [])
 
         safe_created_by = _sanitize_actor_sub(created_by)
-        region_lock = self._get_region_lock(profile.id)
+        resource_id = f"region:{profile.id}"
 
-        async with region_lock:
-            is_region_busy = profile.id in self._active_by_region
-            initial_status = "queued" if is_region_busy else "running"
+        async def _create_or_enqueue() -> LiveRunState:
+            # Consistent lock order: collision controller (outer) -> local region lock (inner).
+            region_lock = self._get_region_lock(profile.id)
+            async with region_lock:
+                is_region_busy = profile.id in self._active_by_region
+                if is_region_busy and effective_policy is CollisionPolicy.SINGLE_WINNER:
+                    raise CollisionConflictError(
+                        f"Region profile '{profile.name}' already has an active simulation run "
+                        f"and collision policy is SINGLE_WINNER.",
+                        resource_id=resource_id,
+                    )
 
-            run = await self._db_client.create_simulation_run(
-                area_profile_id=profile.id,
-                business_profile_id=business_profile.id,
-                mode=mode,
-                concurrency=concurrency,
-                existing_customer_ratio=existing_customer_ratio,
-                target_orders=target_orders,
-                average_order_lines=avg_lines,
-                outlier_exceed_percentage=outlier_pct,
-                triggered_by=triggered_by,
-                status=initial_status,
-                created_by=safe_created_by,
-                article_categories=categories,
-                temperature_contribution=effective_temp_contributions,
-            )
-
-            now_utc = datetime.now(timezone.utc)
-            live_state = LiveRunState(
-                run_id=run.id,
-                area_profile_id=profile.id,
-                area_profile_name=profile.name,
-                business_profile_id=business_profile.id,
-                business_profile_name=business_profile.name,
-                mode=mode,
-                concurrency=concurrency,
-                existing_customer_ratio=existing_customer_ratio,
-                target_orders=target_orders,
-                average_order_lines=avg_lines,
-                outlier_exceed_percentage=outlier_pct,
-                triggered_by=triggered_by,
-                started_at=run.started_at or now_utc,
-                created_at=run.created_at or run.started_at or now_utc,
-                created_by=safe_created_by,
-                article_categories=list(categories),
-                temperature_contribution=effective_temp_contributions,
-                status=initial_status,
-            )
-            self._runs[run.id] = live_state
-
-            if is_region_busy:
-                queue = self._queues_by_region.setdefault(profile.id, deque())
-                entry = _QueuedJobEntry(
-                    state=live_state,
-                    profile=profile,
-                    business_profile=business_profile,
-                    articles=articles,
-                )
-                queue.append(entry)
-                self._queued_lookup[run.id] = entry
-                position = len(queue)
-                live_state.append_event(
-                    shopper_id=0,
-                    customer_no="-",
-                    reservation_no=None,
-                    action="JOB_QUEUED",
-                    reason="OK",
-                    detail=(
-                        f"Region profile {profile.name} already has an active job. "
-                        f"Queued at position #{position}."
-                    ),
-                )
+                initial_status = "queued" if is_region_busy else "running"
                 try:
-                    await self._persist_progress(live_state)
-                except Exception:
-                    pass
+                    run = await self._db_client.create_simulation_run(
+                        area_profile_id=profile.id,
+                        business_profile_id=business_profile.id,
+                        mode=mode,
+                        concurrency=concurrency,
+                        existing_customer_ratio=existing_customer_ratio,
+                        target_orders=target_orders,
+                        average_order_lines=avg_lines,
+                        outlier_exceed_percentage=outlier_pct,
+                        triggered_by=triggered_by,
+                        status=initial_status,
+                        created_by=safe_created_by,
+                        article_categories=categories,
+                        temperature_contribution=effective_temp_contributions,
+                        idempotency_key=idempotency_key or "",
+                        collision_policy=int(effective_policy),
+                        resource_id=resource_id,
+                    )
+                except SimulationConflictError as exc:
+                    raise CollisionConflictError(
+                        str(exc),
+                        resource_id=resource_id,
+                    ) from exc
+
+                now_utc = datetime.now(timezone.utc)
+                live_state = LiveRunState(
+                    run_id=run.id,
+                    area_profile_id=profile.id,
+                    area_profile_name=profile.name,
+                    business_profile_id=business_profile.id,
+                    business_profile_name=business_profile.name,
+                    mode=mode,
+                    concurrency=concurrency,
+                    existing_customer_ratio=existing_customer_ratio,
+                    target_orders=target_orders,
+                    average_order_lines=avg_lines,
+                    outlier_exceed_percentage=outlier_pct,
+                    triggered_by=triggered_by,
+                    started_at=run.started_at or now_utc,
+                    created_at=run.created_at or run.started_at or now_utc,
+                    created_by=safe_created_by,
+                    article_categories=list(categories),
+                    temperature_contribution=effective_temp_contributions,
+                    status=initial_status,
+                    collision_policy=effective_policy.wire_name,
+                )
+                self._runs[run.id] = live_state
+
+                if is_region_busy:
+                    queue = self._queues_by_region.setdefault(profile.id, deque())
+                    entry = _QueuedJobEntry(
+                        state=live_state,
+                        profile=profile,
+                        business_profile=business_profile,
+                        articles=articles,
+                    )
+                    queue.append(entry)
+                    self._queued_lookup[run.id] = entry
+                    position = len(queue)
+                    live_state.append_event(
+                        shopper_id=0,
+                        customer_no="-",
+                        reservation_no=None,
+                        action="JOB_QUEUED",
+                        reason="OK",
+                        detail=(
+                            f"Region profile {profile.name} already has an active job. "
+                            f"Queued at position #{position}."
+                        ),
+                    )
+                    try:
+                        await self._persist_progress(live_state)
+                    except Exception:
+                        pass
+                    return live_state
+
+                self._active_by_region[profile.id] = run.id
+                task = asyncio.create_task(
+                    self._execute_run(live_state, profile, business_profile, articles)
+                )
+                self._tasks[run.id] = task
                 return live_state
 
-            self._active_by_region[profile.id] = run.id
-            task = asyncio.create_task(
-                self._execute_run(live_state, profile, business_profile, articles)
-            )
-            self._tasks[run.id] = task
-            return live_state
+        outcome = await self._collision_controller.execute(
+            resource_id=resource_id,
+            policy=effective_policy,
+            owner_scope=safe_created_by,
+            idempotency_key=idempotency_key,
+            lock_timeout_seconds=lock_timeout_seconds,
+            action=_create_or_enqueue,
+            serialize=lambda st: {
+                "run_id": str(st.run_id),
+                "collision_policy": effective_policy.wire_name,
+            },
+        )
+
+        if outcome.deduplicated and outcome.cached_payload:
+            cached_run_id_raw = str(outcome.cached_payload.get("run_id") or "")
+            try:
+                cached_uuid = UUID(cached_run_id_raw)
+            except ValueError:
+                cached_uuid = None
+            if cached_uuid is not None:
+                existing_live = self._runs.get(cached_uuid)
+                if existing_live is not None:
+                    return existing_live, outcome.policy, True
+                db_run = await self._db_client.get_simulation_run(cached_uuid)
+                if db_run is not None:
+                    now_utc = datetime.now(timezone.utc)
+                    hydrated = LiveRunState(
+                        run_id=db_run.id,
+                        area_profile_id=db_run.area_profile_id,
+                        area_profile_name=db_run.area_profile_name or profile.name,
+                        business_profile_id=db_run.business_profile_id,
+                        business_profile_name=db_run.business_profile_name,
+                        mode=db_run.mode,
+                        concurrency=db_run.concurrency,
+                        existing_customer_ratio=db_run.existing_customer_ratio,
+                        target_orders=db_run.target_orders,
+                        average_order_lines=db_run.average_order_lines,
+                        outlier_exceed_percentage=db_run.outlier_exceed_percentage,
+                        triggered_by=db_run.triggered_by,
+                        started_at=db_run.started_at or now_utc,
+                        created_at=db_run.created_at or db_run.started_at or now_utc,
+                        created_by=db_run.created_by or "n/a",
+                        article_categories=list(db_run.article_categories or []),
+                        temperature_contribution=list(db_run.temperature_contribution or []),
+                        status=db_run.status,
+                        completed_orders=db_run.completed_orders,
+                        failed_orders=db_run.failed_orders,
+                        aborted_orders=db_run.aborted_orders,
+                        new_customers_created=db_run.new_customers_created,
+                        existing_customers_reused=db_run.existing_customers_reused,
+                        timeslot_adjustments=db_run.timeslot_adjustments,
+                        finished_at=db_run.finished_at,
+                        event_log=list(db_run.event_log or []),
+                        collision_policy=str(
+                            outcome.cached_payload.get("collision_policy") or effective_policy.wire_name
+                        ),
+                    )
+                    return hydrated, outcome.policy, True
+
+        return outcome.value, outcome.policy, outcome.deduplicated
 
     def get_live_state(self, run_id: UUID) -> LiveRunState | None:
         return self._runs.get(run_id)

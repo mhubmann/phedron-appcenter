@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   ChevronDown,
@@ -18,6 +18,7 @@ import type { TranslationKey } from '../i18n/translations';
 import type {
   AreaProfile,
   BusinessProfile,
+  CollisionPolicy,
   SimulationMode,
   SimulationRun,
   TemperatureClass,
@@ -83,6 +84,8 @@ export const OrderManagerPanel: React.FC<OrderManagerPanelProps> = ({
     areaProfiles[0]?.default_concurrency ?? 5
   );
   const [mode, setMode] = useState<SimulationMode>(areaProfiles[0]?.default_mode ?? 'normal');
+  const [collisionPolicy, setCollisionPolicy] = useState<CollisionPolicy>('queue');
+  const idempotencyKeyRef = useRef<{ fingerprint: string; key: string } | null>(null);
 
   const [submitting, setSubmitting] = useState(false);
   const [cancelling, setCancelling] = useState(false);
@@ -439,24 +442,49 @@ export const OrderManagerPanel: React.FC<OrderManagerPanelProps> = ({
     setSubmitting(true);
     setQueueNotice(null);
 
+    const requestBody = {
+      area_profile_id: selectedProfileId,
+      business_profile_id: selectedBusiness?.id,
+      target_orders: Math.floor(targetOrders),
+      existing_customer_ratio: Math.min(1, Math.max(0, existingCustomerPct / 100)),
+      concurrency: Math.min(maxConcurrency, Math.max(minConcurrency, concurrency)),
+      mode,
+      article_categories: selectedBusiness ? enabledCategories : undefined,
+      average_order_lines: selectedBusiness ? parsedAvgOrderLines : undefined,
+      outlier_exceed_percentage: selectedBusiness ? parsedOutlierPct : undefined,
+      temperature_contribution:
+        selectedBusiness && selectedBusiness.temperature_contribution.length > 0
+          ? tempValidation.enabledItems
+          : undefined,
+      collision_policy: collisionPolicy,
+    };
+
+    const fingerprint = JSON.stringify(requestBody);
+    let idemKey: string;
+    if (idempotencyKeyRef.current?.fingerprint === fingerprint) {
+      idemKey = idempotencyKeyRef.current.key;
+    } else {
+      idemKey =
+        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+          ? crypto.randomUUID()
+          : `req-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+      idempotencyKeyRef.current = { fingerprint, key: idemKey };
+    }
+
     try {
       const run = await apiClient.startSimulation({
-        area_profile_id: selectedProfileId,
-        business_profile_id: selectedBusiness?.id,
-        target_orders: Math.floor(targetOrders),
-        existing_customer_ratio: Math.min(1, Math.max(0, existingCustomerPct / 100)),
-        concurrency: Math.min(maxConcurrency, Math.max(minConcurrency, concurrency)),
-        mode,
-        article_categories: selectedBusiness ? enabledCategories : undefined,
-        average_order_lines: selectedBusiness ? parsedAvgOrderLines : undefined,
-        outlier_exceed_percentage: selectedBusiness ? parsedOutlierPct : undefined,
-        temperature_contribution:
-          selectedBusiness && selectedBusiness.temperature_contribution.length > 0
-            ? tempValidation.enabledItems
-            : undefined,
+        ...requestBody,
+        idempotency_key: idemKey,
       });
+      idempotencyKeyRef.current = null;
       resetExtendedOptions(selectedBusiness);
-      if (run.status === 'queued') {
+      if (run.deduplicated) {
+        setQueueNotice(
+          t('om.deduplicatedNotice', {
+            region: run.area_profile_name ?? selectedProfile?.name ?? String(selectedProfileId),
+          })
+        );
+      } else if (run.status === 'queued') {
         const pos = run.queue_position ?? selectedRegionQueuedCount + 1;
         setQueueNotice(
           t('om.queuedSuccess', {
@@ -467,7 +495,18 @@ export const OrderManagerPanel: React.FC<OrderManagerPanelProps> = ({
       }
       onRunStarted(run);
     } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : t('om.err.startFailed'));
+      if (err instanceof ApiError && err.status === 409) {
+        idempotencyKeyRef.current = null;
+        setErrorMessage(
+          t('om.err.collisionConflict', {
+            region: selectedProfile?.name ?? String(selectedProfileId),
+          })
+        );
+      } else if (err instanceof ApiError && err.status === 504) {
+        setErrorMessage(t('om.err.collisionTimeout'));
+      } else {
+        setErrorMessage(err instanceof Error ? err.message : t('om.err.startFailed'));
+      }
     } finally {
       setSubmitting(false);
     }
@@ -1377,6 +1416,41 @@ export const OrderManagerPanel: React.FC<OrderManagerPanelProps> = ({
             </div>
           </div>
 
+          <div className="space-y-1.5">
+            <span className="block text-xs font-medium text-slate-700 dark:text-slate-200">
+              {t('om.collisionPolicy')}
+            </span>
+            <div className="grid grid-cols-2 gap-1 rounded-lg bg-slate-100 dark:bg-[#070d14] p-1 border border-transparent dark:border-[#1a2b3c]">
+              <button
+                type="button"
+                onClick={() => setCollisionPolicy('queue')}
+                className={`rounded-md px-2.5 py-2 text-xs font-medium transition-colors whitespace-nowrap ${
+                  collisionPolicy === 'queue'
+                    ? 'bg-white dark:bg-[#132232] text-[#070c12] dark:text-white shadow-xs dark:border dark:border-cyan-400/25'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-[#070c12] dark:hover:text-white'
+                }`}
+              >
+                {t('om.collisionQueue')}
+              </button>
+              <button
+                type="button"
+                onClick={() => setCollisionPolicy('single_winner')}
+                className={`rounded-md px-2.5 py-2 text-xs font-medium transition-colors whitespace-nowrap ${
+                  collisionPolicy === 'single_winner'
+                    ? 'bg-white dark:bg-[#132232] text-[#070c12] dark:text-white shadow-xs dark:border dark:border-cyan-400/25'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-[#070c12] dark:hover:text-white'
+                }`}
+              >
+                {t('om.collisionSingleWinner')}
+              </button>
+            </div>
+            <p className="text-[11px] leading-relaxed text-slate-500 dark:text-slate-400">
+              {collisionPolicy === 'single_winner'
+                ? t('om.collisionSingleWinnerHint')
+                : t('om.collisionQueueHint')}
+            </p>
+          </div>
+
           <div className="flex items-center gap-3 pt-2">
             <div className="relative flex-1">
               <button
@@ -1387,7 +1461,7 @@ export const OrderManagerPanel: React.FC<OrderManagerPanelProps> = ({
                 <Play className="h-4 w-4 rtl:rotate-180" aria-hidden="true" />
                 {submitting
                   ? t('om.starting')
-                  : selectedRegionHasActiveRun
+                  : selectedRegionHasActiveRun && collisionPolicy === 'queue'
                     ? t('om.queueSimulation')
                     : t('om.startSimulation')}
               </button>
@@ -1417,7 +1491,9 @@ export const OrderManagerPanel: React.FC<OrderManagerPanelProps> = ({
 
           {selectedRegionHasActiveRun && (
             <p className="text-[11px] leading-relaxed text-amber-700 dark:text-amber-300">
-              {t('om.queuedNotice')}
+              {collisionPolicy === 'single_winner'
+                ? t('om.singleWinnerActiveNotice')
+                : t('om.queuedNotice')}
             </p>
           )}
 

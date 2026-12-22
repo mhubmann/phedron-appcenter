@@ -283,6 +283,19 @@ class Settings(BaseSettings):
     SCHEDULER_BUSINESS_PROFILE_CODE: str = "ecom_food"
     SCHEDULER_CONCURRENCY: int = 5
 
+    # Hybrid Collision Handling (Tier 1 In-Memory / Tier 2 Redis, Valkey, Dragonfly)
+    # Leave REDIS_URL empty for single-node deployments; set REDIS_URL or REDIS_URL_FILE
+    # (or mount /run/secrets/redis_url) for multi-replica distributed coordination.
+    REDIS_URL: str = Field(default="", repr=False)
+    REDIS_URL_FILE: str = ""
+    DEPLOYMENT_REPLICAS: int = Field(default=1, ge=1, le=1000)
+    COLLISION_REQUIRE_REDIS: bool = False
+    COLLISION_DEFAULT_POLICY: str = "queue"
+    COLLISION_LOCK_TTL_SECONDS: float = Field(default=30.0, ge=1.0, le=300.0)
+    COLLISION_QUEUE_DEADLINE_SECONDS: float = Field(default=10.0, ge=0.5, le=120.0)
+    COLLISION_RESULT_TTL_SECONDS: float = Field(default=5.0, ge=0.0, le=300.0)
+    COLLISION_IDEMPOTENCY_TTL_SECONDS: float = Field(default=300.0, ge=0.0, le=86400.0)
+
     # OpenTelemetry Distributed Tracing & Structured Log Correlation
     OTEL_ENABLED: bool = False
     OTEL_SERVICE_NAME: str = "phedron-backend"
@@ -359,6 +372,28 @@ class Settings(BaseSettings):
             secrets_dir=self.SECRETS_DIR,
             required=False,
         )
+        self.REDIS_URL = _read_secret_or_config_file(
+            name="REDIS_URL",
+            current_value=self.REDIS_URL,
+            file_path=self.REDIS_URL_FILE,
+            secrets_dir=self.SECRETS_DIR,
+            required=False,
+        ).strip()
+        if self.REDIS_URL and not self.REDIS_URL.startswith(("redis://", "rediss://", "unix://")):
+            raise ValueError(
+                "REDIS_URL must start with redis://, rediss://, or unix://."
+            )
+        policy_normalized = self.COLLISION_DEFAULT_POLICY.strip().lower().replace("-", "_")
+        if policy_normalized not in ("queue", "single_winner"):
+            raise ValueError(
+                "COLLISION_DEFAULT_POLICY must be 'queue' or 'single_winner'."
+            )
+        self.COLLISION_DEFAULT_POLICY = policy_normalized
+        if (self.COLLISION_REQUIRE_REDIS or self.DEPLOYMENT_REPLICAS > 1) and not self.REDIS_URL:
+            raise ValueError(
+                "REDIS_URL (or REDIS_URL_FILE / container secret) is required when "
+                "DEPLOYMENT_REPLICAS > 1 or COLLISION_REQUIRE_REDIS=true to prevent split-brain locking."
+            )
         if self.TLS_REQUIRE_CLIENT_CERT and not self.TLS_CA_FILE.strip():
             raise ValueError(
                 "TLS_REQUIRE_CLIENT_CERT=true requires TLS_CA_FILE to verify client certificates."

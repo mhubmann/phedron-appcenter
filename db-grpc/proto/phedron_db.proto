@@ -46,6 +46,14 @@ enum CustomerClassification {
   CZ = 9;
 }
 
+enum CollisionPolicy {
+  COLLISION_POLICY_UNSPECIFIED = 0;
+  // Hold simultaneous calls and process them sequentially in arrival order
+  COLLISION_POLICY_QUEUE = 1;
+  // Allow only the first call to execute; reject or deduplicate simultaneous calls
+  COLLISION_POLICY_SINGLE_WINNER = 2;
+}
+
 message HealthCheckRequest {}
 
 message HealthCheckResponse {
@@ -262,6 +270,9 @@ message CreateSimulationRunRequest {
   string created_by = 12;
   repeated string article_categories = 13;
   repeated supplychain.config.v1.TemperatureContribution temperature_contribution = 14;
+  string idempotency_key = 15;
+  CollisionPolicy collision_policy = 16;
+  string resource_id = 17;
 }
 
 message UpdateSimulationRunProgressRequest {

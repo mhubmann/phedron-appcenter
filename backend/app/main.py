@@ -3,7 +3,7 @@ import re
 from contextlib import asynccontextmanager
 from typing import Any
 from uuid import UUID
-from fastapi import Depends, FastAPI, HTTPException, Query, Request, status
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -11,6 +11,12 @@ from .auth import (
     require_authenticated_app_user,
     require_order_manager_operator,
     require_pac_admin,
+)
+from .collision_control import (
+    CollisionConflictError,
+    CollisionTimeoutError,
+    UnifiedCollisionController,
+    validate_idempotency_key,
 )
 from .config import get_settings
 from .crowdsec import CrowdSecLapiClient
@@ -75,7 +81,10 @@ tls_manager = RuntimeTLSManager.get_instance(settings)
 token_manager = OMSTokenManager.get_instance(settings)
 oms_client = OMSClient(settings, token_manager)
 db_client = DBGrpcClient(settings)
-simulation_manager = SimulationManager(settings, oms_client, db_client)
+collision_controller = UnifiedCollisionController.from_settings(settings)
+simulation_manager = SimulationManager(
+    settings, oms_client, db_client, collision_controller=collision_controller
+)
 crowdsec_client = CrowdSecLapiClient(settings)
 trusted_proxy_networks = parse_trusted_proxy_cidrs(settings.TRUSTED_PROXY_CIDRS)
 real_ip_headers = parse_real_ip_headers(settings.REAL_IP_HEADERS)
@@ -90,12 +99,14 @@ enumeration_detector = EnumerationDetector(
 async def lifespan(_: FastAPI):
     tls_manager.start_watcher()
     crowdsec_client.start()
+    await collision_controller.start()
     await db_client.sync_profiles(force=True)
     simulation_manager.start_scheduler()
     try:
         yield
     finally:
         await simulation_manager.stop_scheduler()
+        await collision_controller.close()
         await crowdsec_client.stop()
         await tls_manager.stop_watcher()
         await oms_client.close()
@@ -126,9 +137,17 @@ app.add_middleware(
         "traceparent",
         "tracestate",
         "baggage",
+        "X-Idempotency-Key",
         settings.PLAY_INTEGRITY_HEADER,
     ],
-    expose_headers=["traceparent", "X-Trace-Id", "Retry-After", "X-Auth-Block-Reason"],
+    expose_headers=[
+        "traceparent",
+        "X-Trace-Id",
+        "Retry-After",
+        "X-Auth-Block-Reason",
+        "X-Collision-Policy",
+        "X-Collision-Deduplicated",
+    ],
     max_age=600,
 )
 
@@ -291,6 +310,8 @@ async def healthcheck() -> dict[str, Any]:
         "tls_min_version": tls_manager.tls_min_version_label,
         "db_transport": "grpc",
         "oms_transport": "rest-json",
+        "collision_provider": collision_controller.provider_name,
+        "collision_default_policy": collision_controller.default_policy.wire_name,
         "db_gateway": db_health,
     }
 
@@ -445,6 +466,7 @@ def _simulation_out_from_live(live: LiveRunState) -> SimulationRunOut:
             for tc in (live.temperature_contribution or [])
         ],
         queue_position=simulation_manager.get_queue_position(live.run_id),
+        collision_policy=live.collision_policy,  # type: ignore[arg-type]
         started_at=live.started_at,
         finished_at=live.finished_at,
     )
@@ -508,12 +530,20 @@ async def list_simulations(
 @app.post("/api/simulations/start", response_model=SimulationRunOut, status_code=status.HTTP_202_ACCEPTED)
 async def start_simulation(
     body: SimulationStartRequest,
+    request: Request,
+    response: Response,
     auth_ctx: dict[str, Any] = Depends(require_order_manager_operator),
 ) -> SimulationRunOut:
     # Persist strictly the opaque OIDC 'sub' (or 'n/a'); never persist name, email, or username.
     actor_sub = str(auth_ctx.get("sub") or "n/a").strip() or "n/a"
+    raw_header_idem = request.headers.get("x-idempotency-key")
     try:
-        live = await simulation_manager.start_simulation(
+        idem_key = validate_idempotency_key(body.idempotency_key or raw_header_idem)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    try:
+        live, effective_policy, deduplicated = await simulation_manager.start_simulation_intent(
             area_profile_id=body.area_profile_id,
             business_profile_id=body.business_profile_id,
             target_orders=body.target_orders,
@@ -526,11 +556,46 @@ async def start_simulation(
             temperature_contribution=body.temperature_contribution,
             triggered_by="manual",
             created_by=actor_sub,
+            collision_policy=body.collision_policy,
+            idempotency_key=idem_key,
+            lock_timeout_seconds=body.lock_timeout_seconds,
         )
+    except CollisionConflictError as exc:
+        emit_security_event(
+            service_name=settings.effective_service_name,
+            source_ip=getattr(request.state, "source_ip", "unknown"),
+            user_id=actor_sub,
+            origin=getattr(request.state, "origin", None),
+            event="simulation_collision_rejected",
+            route=getattr(request.state, "route", sanitize_route(request.method, request.url.path)),
+            status_code=status.HTTP_409_CONFLICT,
+            level="INFO",
+            security_log_file=settings.SECURITY_LOG_FILE,
+            detail="single_winner_conflict",
+        )
+        headers = {"X-Collision-Policy": "single_winner"}
+        if exc.retry_after_seconds is not None:
+            headers["Retry-After"] = str(max(1, int(round(exc.retry_after_seconds))))
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=str(exc),
+            headers=headers,
+        ) from exc
+    except CollisionTimeoutError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_504_GATEWAY_TIMEOUT,
+            detail=str(exc),
+            headers={"X-Collision-Policy": "queue"},
+        ) from exc
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
-    return _simulation_out_from_live(live)
+    response.headers["X-Collision-Policy"] = effective_policy.wire_name
+    response.headers["X-Collision-Deduplicated"] = "true" if deduplicated else "false"
+    out = _simulation_out_from_live(live)
+    out.collision_policy = effective_policy.wire_name  # type: ignore[assignment]
+    out.deduplicated = deduplicated
+    return out
 
 
 @app.get("/api/simulations/{run_id}", response_model=SimulationRunOut)

@@ -41,6 +41,10 @@ class DatabaseValidationError(ValueError):
     """Raised when DB admin parameters fail validation (HTTP 400)."""
 
 
+class SimulationConflictError(RuntimeError):
+    """Raised when creating a simulation run conflicts with an active run (HTTP 409 / gRPC ALREADY_EXISTS)."""
+
+
 _CUSTOMER_TYPE_TO_PROTO = {
     "PRIVATE": phedron_db_pb2.PRIVATE,
     "BUSINESS": phedron_db_pb2.BUSINESS,
@@ -587,6 +591,9 @@ class DBGrpcClient:
         created_by: str = "n/a",
         article_categories: list[str] | None = None,
         temperature_contribution: list[TemperatureContributionData] | None = None,
+        idempotency_key: str = "",
+        collision_policy: int = 0,
+        resource_id: str = "",
     ) -> SimulationRunData:
         stub = self._ensure_stub()
         safe_created_by = (created_by or "").strip()[:128] or "n/a"
@@ -600,25 +607,36 @@ class DBGrpcClient:
             for tc in (temperature_contribution or [])
             if int(tc.contribution_factor) >= 1
         ]
-        resp = await stub.CreateSimulationRun(
-            phedron_db_pb2.CreateSimulationRunRequest(
-                area_profile_id=area_profile_id,
-                has_business_profile_id=business_profile_id is not None,
-                business_profile_id=business_profile_id or 0,
-                mode=mode,
-                concurrency=concurrency,
-                existing_customer_ratio=existing_customer_ratio,
-                target_orders=target_orders,
-                average_order_lines=average_order_lines,
-                outlier_exceed_percentage=outlier_exceed_percentage,
-                triggered_by=triggered_by,
-                status=status,
-                created_by=safe_created_by,
-                article_categories=[str(c) for c in (article_categories or [])],
-                temperature_contribution=proto_temps,
-            ),
-            timeout=self._settings.DB_GRPC_TIMEOUT_SECONDS,
-        )
+        try:
+            resp = await stub.CreateSimulationRun(
+                phedron_db_pb2.CreateSimulationRunRequest(
+                    area_profile_id=area_profile_id,
+                    has_business_profile_id=business_profile_id is not None,
+                    business_profile_id=business_profile_id or 0,
+                    mode=mode,
+                    concurrency=concurrency,
+                    existing_customer_ratio=existing_customer_ratio,
+                    target_orders=target_orders,
+                    average_order_lines=average_order_lines,
+                    outlier_exceed_percentage=outlier_exceed_percentage,
+                    triggered_by=triggered_by,
+                    status=status,
+                    created_by=safe_created_by,
+                    article_categories=[str(c) for c in (article_categories or [])],
+                    temperature_contribution=proto_temps,
+                    idempotency_key=(idempotency_key or "").strip()[:128],
+                    collision_policy=int(collision_policy),
+                    resource_id=(resource_id or f"region:{area_profile_id}")[:128],
+                ),
+                timeout=self._settings.DB_GRPC_TIMEOUT_SECONDS,
+            )
+        except grpc.aio.AioRpcError as exc:
+            if exc.code() in (grpc.StatusCode.ALREADY_EXISTS, grpc.StatusCode.ABORTED):
+                raise SimulationConflictError(
+                    exc.details()
+                    or f"Another simulation run is already active for region profile {area_profile_id}"
+                ) from exc
+            raise
         return _run_from_proto(resp)
 
     async def update_simulation_run_progress(
